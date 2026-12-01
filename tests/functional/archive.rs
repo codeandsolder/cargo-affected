@@ -36,6 +36,12 @@ fn checks_library() {
 "#,
     )
     .unwrap();
+    fs::create_dir(producer.join(".config")).unwrap();
+    fs::write(
+        producer.join(".config/nextest.toml"),
+        "[profile.weighted]\ndefault-filter = \"not test(=launches_binary)\"\ntest-threads = 2\n",
+    )
+    .unwrap();
     init_git_with_initial_commit(&producer);
     let lock = Command::new("cargo")
         .arg("generate-lockfile")
@@ -233,6 +239,8 @@ fn checks_library() {
             }),
         "merged LLVM profile must contain executed subprocess source"
     );
+    verify_weighted_partitions(tmp.path(), &consumer, &archive, &env);
+
     let merged_profile = fs::read(&profile).unwrap();
     let shard_profile = bundles[0].join("coverage.profdata");
     let mut bytes = fs::read(&shard_profile).unwrap();
@@ -271,4 +279,104 @@ fn checks_library() {
     );
     assert!(!failed.status.success());
     assert!(combined_output(&failed).contains("archive digest mismatch"));
+}
+
+/// Reuse the same instrumented archive for a differently filtered inventory.
+/// The named profile's default() predicate and --ignore-default-filter must
+/// retain their original meaning when the weighted selector is applied.
+fn verify_weighted_partitions(
+    root: &std::path::Path,
+    consumer: &std::path::Path,
+    archive: &std::path::Path,
+    env: &[(&str, &str)],
+) {
+    let timing = root.join("timings.json");
+    fs::write(&timing, r#"[
+      {"binary_id":"sample_archive_partitions::launch","test_name":"launches_binary","seconds":100},
+      {"binary_id":"sample_archive_partitions","test_name":"math::tests::test_add","seconds":30},
+      {"binary_id":"sample_archive_partitions","test_name":"math::tests::test_multiply","seconds":20},
+      {"binary_id":"removed","test_name":"gone","seconds":1000}
+    ]"#).unwrap();
+    let selector = [
+        "--profile",
+        "weighted",
+        "--ignore-default-filter",
+        "-E",
+        "default() & not test(=strings::tests::test_greet)",
+        "-E",
+        "test(=launches_binary)",
+    ];
+    let mut bundles = Vec::new();
+    for partition in ["1/2", "2/2", "6/6"] {
+        let state = root.join(format!("weighted-{}", partition.replace('/', "-")));
+        let bundle = state.join("bundle");
+        fs::create_dir(&state).unwrap();
+        let mut args = vec![
+            "affected",
+            "--state-dir",
+            state.to_str().unwrap(),
+            "collect",
+            "--archive",
+            archive.to_str().unwrap(),
+            "--shard-output",
+            bundle.to_str().unwrap(),
+            "--weighted-partition",
+            partition,
+            "--test-timings",
+            timing.to_str().unwrap(),
+            "--",
+        ];
+        args.extend(selector);
+        let result = cargo_affected_with_env(consumer, &args, env);
+        let output = combined_output(&result);
+        assert!(result.status.success(), "{partition}: {output}");
+        assert!(!output.contains("Compiling "));
+        assert_eq!(
+            bundle.join("coverage.profdata").is_file(),
+            partition != "6/6"
+        );
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(bundle.join("shard.json")).unwrap()).unwrap();
+        assert_eq!(manifest["inventory"].as_array().unwrap().len(), 4);
+        bundles.push(bundle);
+    }
+    let state = root.join("weighted-merged");
+    fs::create_dir(&state).unwrap();
+    let profile = state.join("coverage.profdata");
+    let mut args = vec![
+        "affected",
+        "--state-dir",
+        state.to_str().unwrap(),
+        "merge-shards",
+        "--archive",
+        archive.to_str().unwrap(),
+        "--aggregate-profile",
+        profile.to_str().unwrap(),
+    ];
+    for bundle in &bundles {
+        args.extend(["--shard", bundle.to_str().unwrap()]);
+    }
+    args.push("--");
+    args.extend(selector);
+    let result = cargo_affected_with_env(consumer, &args, env);
+    let output = combined_output(&result);
+    assert!(result.status.success(), "{output}");
+    assert!(output.contains("4 distinct tests"), "{output}");
+    let db = rusqlite::Connection::open(state.join("coverage.db")).unwrap();
+    let names = db
+        .prepare("SELECT DISTINCT test_name FROM test_regions ORDER BY test_name")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        names,
+        [
+            "checks_library",
+            "launches_binary",
+            "math::tests::test_add",
+            "math::tests::test_multiply"
+        ]
+    );
 }

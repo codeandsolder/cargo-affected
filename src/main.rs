@@ -93,6 +93,12 @@ enum Action {
         /// Publish an independent shard bundle instead of replacing the baseline.
         #[arg(long, value_name = "DIRECTORY", requires = "archive", conflicts_with_all = ["aggregate_profile", "build_info_json"])]
         shard_output: Option<PathBuf>,
+        /// One-based duration-balanced partition M/N of the full admitted inventory.
+        #[arg(long, requires = "shard_output")]
+        weighted_partition: Option<collect::weighted::Partition>,
+        /// JSON records with binary_id, test_name and seconds from a previous run.
+        #[arg(long, value_name = "PATH", requires = "weighted_partition")]
+        test_timings: Option<PathBuf>,
         /// Absolute recorded workspace source-map prefix for a direct build.
         /// Archived builds use the prefix recorded by their producer.
         #[arg(long, value_name = "PATH", conflicts_with = "archive")]
@@ -298,6 +304,8 @@ fn run_action(
         Action::Collect {
             archive,
             shard_output,
+            weighted_partition,
+            test_timings,
             coverage_workspace_root,
             diff,
             allow_dirty,
@@ -319,6 +327,8 @@ fn run_action(
                 report_detail,
                 archive: archive.as_deref(),
                 shard_output: shard_output.as_deref(),
+                weighted_partition,
+                test_timings: test_timings.as_deref(),
                 coverage_workspace_root: coverage_workspace_root.as_deref(),
             },
             &nextest_args,

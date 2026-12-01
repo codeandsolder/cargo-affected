@@ -55,6 +55,7 @@
 
 pub(crate) mod archive;
 pub(crate) mod shards;
+pub(crate) mod weighted;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -96,6 +97,8 @@ pub(crate) struct CollectOptions<'a> {
     pub(crate) report_detail: selection::DiagnosticDetail,
     pub(crate) archive: Option<&'a Path>,
     pub(crate) shard_output: Option<&'a Path>,
+    pub(crate) weighted_partition: Option<weighted::Partition>,
+    pub(crate) test_timings: Option<&'a Path>,
     pub(crate) coverage_workspace_root: Option<&'a Path>,
 }
 
@@ -112,12 +115,18 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         report_detail,
         archive,
         shard_output,
+        weighted_partition,
+        test_timings,
         coverage_workspace_root,
     } = options;
     validate_coverage_workspace_root(coverage_workspace_root)?;
     anyhow::ensure!(
         !shards::has_partition(nextest_args) || shard_output.is_some(),
         "partitioned collection requires --archive and --shard-output; merge shards before publishing a baseline"
+    );
+    anyhow::ensure!(
+        weighted_partition.is_none() || !shards::has_partition(nextest_args),
+        "weighted partition cannot be combined with Nextest --partition"
     );
     let shard = shard_output.map(shards::ShardOutput::new).transpose()?;
     let aggregate_profile = shard
@@ -393,7 +402,14 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
     // Resolve the binary half of extraction before any test runs. Only the
     // binaries this run will actually touch need a map — a `--diff` collect
     // rerunning three tests shouldn't pay to export a whole workspace.
-    let mapped = binaries_for_run(&listing, diff_plan.as_ref());
+    let selected = weighted_partition
+        .map(|partition| weighted::select(&listing, partition, test_timings))
+        .transpose()?;
+    let mut mapped = binaries_for_run(&listing, diff_plan.as_ref());
+    if let Some(selected) = &selected {
+        let binaries: BTreeSet<_> = selected.iter().map(|id| id.binary_id.as_str()).collect();
+        mapped.retain(|binary| binaries.contains(binary.binary_id.as_str()));
+    }
     eprintln!(
         "exporting coverage maps for {}...",
         binaries_phrase(mapped.len())
@@ -439,43 +455,55 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
     // — same convention cargo-llvm-cov uses, which lets nextest setup-scripts
     // that build helper binaries match the runner's target-dir without
     // having to know cargo-affected's specific layout.
-    let mut cmd = Command::new("cargo");
-    cmd.arg("nextest").arg("run");
-    build.configure(&mut cmd, project_root)?;
-    cmd.arg("--config")
-        .arg(&runner_config)
-        // `--no-tests=warn` so a filter that matches nothing real (every
-        // selected test absent from the listing — common in `--diff` after
-        // renames/deletions) doesn't make nextest exit non-zero. We
-        // discriminate the legitimate "all phantoms" case from a build
-        // failure in `handle_no_results` using the diff plan's live-vs-phantom
-        // split, not nextest's exit code.
-        .arg("--no-tests=warn")
-        // The runner shim extracts each test's coverage in-process and writes
-        // a result file; it needs the staging locations, llvm-profdata, and
-        // the function maps exported above. Names are shared constants so the
-        // setter here can't drift from the reader.
-        .env(shim::ENV_PROFRAW_BASE, &profraw_dir)
-        .env(shim::ENV_RESULTS_DIR, &results_dir)
-        .env(shim::ENV_LLVM_PROFDATA, &llvm_profdata)
-        .env(shim::ENV_FUNCTION_MAPS_DIR, &function_maps_dir)
-        // Catches build-script profraw before the runner shim kicks in for tests.
-        .env("LLVM_PROFILE_FILE", build_dir.join("build-%p-%m.profraw"))
-        .current_dir(project_root);
-    let filter_config = match &diff_plan {
-        Some(plan) => {
-            let config = write_nextest_config(project_root, &state, &plan.filter_expr())?;
-            cmd.arg("--config-file").arg(&config);
-            Some(config)
+    let filter_config = diff_plan
+        .as_ref()
+        .map(|plan| write_nextest_config(project_root, &state, &plan.filter_expr()))
+        .transpose()?;
+    let run_nextest = |args: &[String]| -> Result<i32> {
+        let mut cmd = Command::new("cargo");
+        cmd.arg("nextest").arg("run");
+        build.configure(&mut cmd, project_root)?;
+        cmd.arg("--config")
+            .arg(&runner_config)
+            // `--no-tests=warn` so a filter that matches nothing real (every
+            // selected test absent from the listing — common in `--diff` after
+            // renames/deletions) doesn't make nextest exit non-zero. We
+            // discriminate the legitimate "all phantoms" case from a build
+            // failure in `handle_no_results` using the diff plan's live-vs-phantom
+            // split, not nextest's exit code.
+            .arg("--no-tests=warn")
+            // The runner shim extracts each test's coverage in-process and writes
+            // a result file; it needs the staging locations, llvm-profdata, and
+            // the function maps exported above. Names are shared constants so the
+            // setter here can't drift from the reader.
+            .env(shim::ENV_PROFRAW_BASE, &profraw_dir)
+            .env(shim::ENV_RESULTS_DIR, &results_dir)
+            .env(shim::ENV_LLVM_PROFDATA, &llvm_profdata)
+            .env(shim::ENV_FUNCTION_MAPS_DIR, &function_maps_dir)
+            // Catches build-script profraw before the runner shim kicks in for tests.
+            .env("LLVM_PROFILE_FILE", build_dir.join("build-%p-%m.profraw"))
+            .current_dir(project_root);
+        if let Some(config) = &filter_config {
+            cmd.arg("--config-file").arg(config);
         }
-        None => None,
+        cmd.args(args);
+        let status = cmd.status().context("failed to run cargo nextest run")?;
+        Ok(status.code().unwrap_or(1))
     };
-    for a in nextest_args {
-        cmd.arg(a);
-    }
     eprintln!("running tests (each extracts its own coverage as it finishes)...");
-    let status = cmd.status().context("failed to run cargo nextest run")?;
-    let nextest_exit = status.code().unwrap_or(1);
+    let nextest_exit = if let Some(selected) = &selected {
+        let args = args_without_filtersets(nextest_args);
+        let mut exit = 0;
+        for filter in weighted::filters(selected) {
+            let code = run_nextest(&splice_filter_expr(&args, Some(&filter)))?;
+            if code != 0 {
+                exit = code;
+            }
+        }
+        exit
+    } else {
+        run_nextest(nextest_args)?
+    };
 
     if let Some(config) = &filter_config {
         // Best-effort cleanup; a stale file in gitignored target/ is harmless.
@@ -541,6 +569,7 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
                 collect_sha,
                 fingerprint.hex,
                 shards::inventory(&listing),
+                selected.as_ref(),
                 mappings,
             )?;
             return Ok(0);
@@ -707,6 +736,7 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
                 collect_sha,
                 fingerprint.hex,
                 shards::inventory(&listing),
+                selected.as_ref(),
                 mappings,
             )?;
         }
@@ -1325,9 +1355,9 @@ fn handle_no_results(
 /// the short binary name (e.g. `builds`) and so doesn't disambiguate
 /// same-named binaries across workspace crates.
 ///
-/// The expression can be arbitrarily long — it reaches nextest as a
-/// `default-filter` in a config file (see [`write_nextest_config`]), never as
-/// an inline command-line argument, so no OS argv-length limit applies.
+/// Diff collection writes this expression to a config file. Weighted
+/// archive execution batches it to preserve the original profile semantics
+/// without exceeding command-line size limits.
 pub(crate) fn nextest_filter_expr(tests: &[TestId]) -> String {
     if tests.is_empty() {
         return "none()".to_string();
@@ -1344,13 +1374,33 @@ pub(crate) fn nextest_filter_expr(tests: &[TestId]) -> String {
         .map(|(binary_id, names)| {
             let inner = names
                 .iter()
-                .map(|n| format!("test(={n})"))
+                .map(|n| format!("test(={})", escape_matcher(n)))
                 .collect::<Vec<_>>()
                 .join(" | ");
-            format!("(binary_id(={binary_id}) & ({inner}))")
+            format!("(binary_id(={}) & ({inner}))", escape_matcher(binary_id))
         })
         .collect::<Vec<_>>()
         .join(" | ")
+}
+
+/// Escape a literal Nextest equality matcher, including whitespace at the
+/// edges (which the filter parser would otherwise trim).
+fn escape_matcher(value: &str) -> String {
+    use std::fmt::Write as _;
+    let mut escaped = String::new();
+    for c in value.chars() {
+        match c {
+            '\\' | ')' | ',' | '/' => {
+                escaped.push('\\');
+                escaped.push(c);
+            }
+            c if c.is_whitespace() || c.is_control() => {
+                let _ = write!(escaped, "\\u{{{:x}}}", u32::from(c));
+            }
+            c => escaped.push(c),
+        }
+    }
+    escaped
 }
 
 /// Write the nextest config file that pins the run to `filter_expr`, and
@@ -1551,6 +1601,11 @@ fn drop_flags(
     let mut out = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
+        if arg == "--" {
+            out.push(arg.clone());
+            out.extend(iter.cloned());
+            break;
+        }
         let name = arg.split('=').next().unwrap_or(arg);
         if bare.contains(&name) {
             continue;

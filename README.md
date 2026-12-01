@@ -138,6 +138,19 @@ Concurrent producers need distinct state directories. The build directory
 is removed when the producer exits; use `cargo affected clean` to reclaim
 abandoned staging after an interrupted run.
 
+To balance uneven test durations, replace Nextest's count partition with
+`--weighted-partition M/N` before the argument separator. Pass
+`--test-timings timings.json` containing records with `binary_id`,
+`test_name` and `seconds` from the last successful run. Every worker must
+receive the same timing file. The allocation uses the current admitted
+inventory, not the history as a test list: removed tests are ignored, new
+tests get a median cost estimate, and a missing history means equal weights.
+The longest estimated tests are assigned first to the least-loaded worker.
+The worker verifies its exact assigned identities and the merger still
+independently requires the complete disjoint test union. Large selections
+are executed in bounded filterset batches without rebuilding or changing
+the configured Nextest profile.
+
 Each partition must have an independent state directory and shard output.
 A shard bundle contains only the tests that completed successfully, their
 per-test function ranges and an indexed LLVM profile; it does not replace

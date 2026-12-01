@@ -85,6 +85,7 @@ impl ShardOutput {
         revision: String,
         fingerprint: String,
         inventory: BTreeSet<TestId>,
+        selection: Option<&BTreeSet<TestId>>,
         mappings: Mappings,
     ) -> Result<()> {
         let mut seen = BTreeSet::new();
@@ -95,6 +96,12 @@ impl ShardOutput {
             );
             ensure!(!ranges.is_empty(), "empty test coverage: {test:?}");
             ensure!(seen.insert(test), "duplicate test in shard: {test:?}");
+        }
+        if let Some(expected) = selection {
+            ensure!(
+                seen.len() == expected.len() && expected.iter().all(|id| seen.contains(id)),
+                "weighted shard did not execute exactly its assigned tests"
+            );
         }
         let profile_sha256 = if seen.is_empty() {
             ensure!(!self.profile.exists(), "empty shard contains a profile");
