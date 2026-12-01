@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::fs;
 use std::process::Command;
 
@@ -79,7 +78,7 @@ fn checks_library() {
     assert!(built.status.success(), "{}", combined_output(&built));
 
     let cloned = Command::new("git")
-        .args(["clone", "-q"])
+        .args(["clone", "-q", "-c", "core.autocrlf=false"])
         .arg(&producer)
         .arg(&consumer)
         .output()
@@ -90,12 +89,11 @@ fn checks_library() {
     // accessible now. Coverage must use the recorded producer path basis.
     fs::remove_dir_all(&producer).unwrap();
 
-    let mut seen = BTreeSet::new();
-    let mut subprocess_covered = false;
+    let mut bundles = Vec::new();
     for partition in ["count:1/2", "count:2/2"] {
         let state = tmp.path().join(partition.replace([':', '/'], "-"));
+        let bundle = state.join("bundle");
         fs::create_dir(&state).unwrap();
-        let profile = state.join("coverage.profdata");
         let result = cargo_affected_with_env(
             &consumer,
             &[
@@ -105,8 +103,8 @@ fn checks_library() {
                 "collect",
                 "--archive",
                 archive.to_str().unwrap(),
-                "--aggregate-profile",
-                profile.to_str().unwrap(),
+                "--shard-output",
+                bundle.to_str().unwrap(),
                 "--",
                 "--partition",
                 partition,
@@ -115,46 +113,141 @@ fn checks_library() {
         );
         let output = combined_output(&result);
         assert!(result.status.success(), "{partition}: {output}");
-        assert!(profile.is_file());
+        assert!(bundle.join("coverage.profdata").is_file());
         assert!(
             !output.contains("Compiling "),
             "archive execution must not compile: {output}"
         );
         let db = rusqlite::Connection::open(state.join("coverage.db")).unwrap();
-        let mut stmt = db
-            .prepare("SELECT DISTINCT test_name FROM test_regions")
+        let count: i64 = db
+            .query_row("SELECT COUNT(*) FROM test_regions", [], |r| r.get(0))
             .unwrap();
-        let names = stmt
-            .query_map([], |r| r.get::<_, String>(0))
-            .unwrap()
-            .collect::<rusqlite::Result<BTreeSet<_>>>()
-            .unwrap();
-        assert!(!names.is_empty());
-        assert!(seen.is_disjoint(&names));
-        seen.extend(names);
-        let covered: i64 = db.query_row(
-            "SELECT count(*) FROM test_regions WHERE test_name = 'launches_binary' AND source_file = 'src/main.rs'",
-            [], |r| r.get(0),
-        ).unwrap();
-        subprocess_covered |= covered > 0;
+        assert_eq!(count, 0, "shard must never replace a baseline");
+        bundles.push(bundle);
     }
-    assert_eq!(
-        seen,
-        [
-            "math::tests::test_add",
-            "math::tests::test_multiply",
-            "strings::tests::test_greet",
-            "checks_library",
-            "launches_binary"
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
+
+    let state = tmp.path().join("merged");
+    fs::create_dir(&state).unwrap();
+    let profile = state.join("coverage.profdata");
+    let build_info = state.join("build.json");
+    let selection = state.join("selection.json");
+    let merge = |shards: &[&std::path::Path]| {
+        let mut args = vec![
+            "affected",
+            "--state-dir",
+            state.to_str().unwrap(),
+            "merge-shards",
+            "--archive",
+            archive.to_str().unwrap(),
+            "--aggregate-profile",
+            profile.to_str().unwrap(),
+            "--build-info-json",
+            build_info.to_str().unwrap(),
+            "--report-json",
+            selection.to_str().unwrap(),
+        ];
+        for shard in shards {
+            args.extend(["--shard", shard.to_str().unwrap()]);
+        }
+        cargo_affected_with_env(&consumer, &args, &env)
+    };
+    let partial = merge(&[&bundles[0]]);
+    assert!(!partial.status.success());
+    assert!(combined_output(&partial).contains("incomplete shard union"));
+    assert!(!profile.exists());
+    assert!(!state.join("coverage.db").exists());
+
+    let overlap = merge(&[&bundles[0], &bundles[0], &bundles[1]]);
+    assert!(!overlap.status.success());
+    assert!(combined_output(&overlap).contains("duplicate or unexpected shard test"));
+    assert!(!profile.exists());
+
+    let result = merge(&[&bundles[0], &bundles[1]]);
+    let output = combined_output(&result);
+    assert!(result.status.success(), "{output}");
+    assert!(output.contains("5 distinct tests"));
+    assert!(!output.contains("Compiling "));
+    let db = rusqlite::Connection::open(state.join("coverage.db")).unwrap();
+    let count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM (SELECT DISTINCT binary_id, test_name FROM test_regions)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 5);
+    let covered: i64 = db.query_row(
+        "SELECT count(*) FROM test_regions WHERE test_name = 'launches_binary' AND source_file = 'src/main.rs' AND line_end < 9223372036854775807",
+        [], |r| r.get(0),
+    ).unwrap();
+    assert!(
+        covered > 0,
+        "subprocess function coverage must survive relocation"
     );
     assert!(
-        subprocess_covered,
-        "subprocess coverage must survive relocation"
+        selection.is_file(),
+        "selection report must be produced against the prior baseline"
     );
+    let info: serde_json::Value = serde_json::from_slice(&fs::read(&build_info).unwrap()).unwrap();
+    let objects = info["coverage-objects"].as_array().unwrap();
+    assert_eq!(objects.len(), 4);
+    let mut llvm = Command::new(crate::aggregate_profile::llvm_tool("llvm-cov"));
+    llvm.arg("export")
+        .arg(format!("--instr-profile={}", profile.display()));
+    let equivalence = format!("{recorded_root},{}", consumer.display());
+    llvm.arg(format!("--path-equivalence={equivalence}"));
+    llvm.arg(objects[0].as_str().unwrap());
+    for object in &objects[1..] {
+        let path = object.as_str().unwrap();
+        assert!(std::path::Path::new(path).is_file());
+        llvm.arg(format!("--object={path}"));
+    }
+    let report = llvm.output().unwrap();
+    assert!(
+        report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    let coverage: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert!(
+        coverage["data"][0]["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| {
+                f["count"].as_u64().unwrap_or_default() > 0
+                    && f["filenames"].as_array().is_some_and(|files| {
+                        files.iter().any(|file| {
+                            file.as_str().is_some_and(|path| {
+                                path.replace('\\', "/").ends_with("/src/main.rs")
+                            })
+                        })
+                    })
+            }),
+        "merged LLVM profile must contain executed subprocess source"
+    );
+    let merged_profile = fs::read(&profile).unwrap();
+    let shard_profile = bundles[0].join("coverage.profdata");
+    let mut bytes = fs::read(&shard_profile).unwrap();
+    bytes[0] ^= 1;
+    fs::write(&shard_profile, bytes).unwrap();
+    let corrupted = merge(&[&bundles[0], &bundles[1]]);
+    assert!(!corrupted.status.success());
+    assert!(combined_output(&corrupted).contains("shard profile digest mismatch"));
+    assert_eq!(
+        fs::read(&profile).unwrap(),
+        merged_profile,
+        "failed merge must retain prior profile"
+    );
+    let count_after: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM (SELECT DISTINCT binary_id, test_name FROM test_regions)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count_after, 5, "failed merge must retain prior baseline");
+    drop(db);
 
     let mut bytes = fs::read(&archive).unwrap();
     bytes[0] ^= 1;

@@ -118,7 +118,9 @@ build runner and transfer both the archive and its adjacent
 
 ```sh
 cargo affected archive --output /artifacts/tests.tar.zst -- --locked --workspace --lib --bins --tests
-cargo affected collect --archive /artifacts/tests.tar.zst --state-dir target/affected-shard-1 --aggregate-profile /artifacts/shard-1.profdata -- --partition count:1/2
+cargo affected collect --archive /artifacts/tests.tar.zst --state-dir target/affected-shard-1 --shard-output /artifacts/shard-1 -- --partition count:1/2
+cargo affected collect --archive /artifacts/tests.tar.zst --state-dir target/affected-shard-2 --shard-output /artifacts/shard-2 -- --partition count:2/2
+cargo affected merge-shards --archive /artifacts/tests.tar.zst --shard /artifacts/shard-1 --shard /artifacts/shard-2 --aggregate-profile /artifacts/coverage.profdata
 ```
 
 All runners must check out the same clean Git revision and use the same
@@ -130,15 +132,18 @@ without compiling. Integration tests that launch Cargo-built executables
 must use Nextest's runtime `NEXTEST_BIN_EXE_<name>` paths, rather than a
 compile-time path into the build runner.
 
-Each partition must have an independent state directory and aggregate
-profile. A partition's coverage database covers only its executed tests;
-it is not a full-suite baseline. The caller must verify disjoint and
-complete test inventory coverage before publishing a merged baseline.
-Indexed profiles from the exact same archive can be combined with
-`llvm-profdata merge`. Build-only profiles are not transported; execution
-and subprocess profiles are included. Use `--build-info-json` when retaining
-the extracted objects for external reports; otherwise they are removed
-automatically after collection.
+Each partition must have an independent state directory and shard output.
+A shard bundle contains only the tests that completed successfully, their
+per-test function ranges and an indexed LLVM profile; it does not replace
+the local coverage baseline. The merge independently enumerates the
+unpartitioned selection from the same archive, validates archive identities,
+source revisions, fingerprints, profile digests, and exact disjoint test
+union. Only then does it merge the profiles and publish the full database.
+Use identical Nextest selection arguments on the workers and merge; only
+the workers receive the partition argument. Shards exclude duplicated
+discovery/setup profiles and include the selected test process trees.
+Use `--build-info-json` on merge to retain the extracted objects for
+external reports; otherwise they are removed after collection.
 
 If a compiler records a canonical workspace root (for example
 `/build` under a managed remote compiler), specify

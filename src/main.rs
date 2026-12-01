@@ -65,12 +65,34 @@ enum Action {
         #[arg(last = true)]
         nextest_args: Vec<String>,
     },
+    /// Verify and merge a complete, nonoverlapping set of archive shards.
+    MergeShards {
+        #[arg(long, value_name = "PATH")]
+        archive: PathBuf,
+        #[arg(long = "shard", required = true, value_name = "DIRECTORY")]
+        shards: Vec<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        aggregate_profile: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        build_info_json: Option<PathBuf>,
+        /// Predict affected tests from the previous complete baseline.
+        #[arg(long, value_name = "PATH")]
+        report_json: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = selection::DiagnosticDetail::Summary)]
+        report_detail: selection::DiagnosticDetail,
+        /// The unpartitioned Nextest test selection used for every shard.
+        #[arg(last = true)]
+        nextest_args: Vec<String>,
+    },
     /// Collect coverage data for all tests and store in the database.
     Collect {
         /// Execute a verified instrumented archive without compiling again.
         /// Pass test-selection and execution options, not Cargo build flags.
         #[arg(long, value_name = "PATH", conflicts_with_all = ["diff", "allow_dirty"])]
         archive: Option<PathBuf>,
+        /// Publish an independent shard bundle instead of replacing the baseline.
+        #[arg(long, value_name = "DIRECTORY", requires = "archive", conflicts_with_all = ["aggregate_profile", "build_info_json"])]
+        shard_output: Option<PathBuf>,
         /// Absolute recorded workspace source-map prefix for a direct build.
         /// Archived builds use the prefix recorded by their producer.
         #[arg(long, value_name = "PATH", conflicts_with = "archive")]
@@ -252,8 +274,30 @@ fn run_action(
             coverage_workspace_root.as_deref(),
             &nextest_args,
         ),
+        Action::MergeShards {
+            archive,
+            shards,
+            aggregate_profile,
+            build_info_json,
+            report_json,
+            report_detail,
+            nextest_args,
+        } => collect::shards::merge(
+            collect::shards::MergeOptions {
+                archive: &archive,
+                shards: &shards,
+                aggregate_profile: &aggregate_profile,
+                build_info_json: build_info_json.as_deref(),
+                report_json: report_json.as_deref(),
+                report_detail,
+                state_dir,
+                mode,
+            },
+            &nextest_args,
+        ),
         Action::Collect {
             archive,
+            shard_output,
             coverage_workspace_root,
             diff,
             allow_dirty,
@@ -274,6 +318,7 @@ fn run_action(
                 report_json: report_json.as_deref(),
                 report_detail,
                 archive: archive.as_deref(),
+                shard_output: shard_output.as_deref(),
                 coverage_workspace_root: coverage_workspace_root.as_deref(),
             },
             &nextest_args,

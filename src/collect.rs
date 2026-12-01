@@ -54,6 +54,7 @@
 //!    + collect_sha in the DB keyed by (binary_id, test_name).
 
 pub(crate) mod archive;
+pub(crate) mod shards;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -94,6 +95,7 @@ pub(crate) struct CollectOptions<'a> {
     pub(crate) report_json: Option<&'a Path>,
     pub(crate) report_detail: selection::DiagnosticDetail,
     pub(crate) archive: Option<&'a Path>,
+    pub(crate) shard_output: Option<&'a Path>,
     pub(crate) coverage_workspace_root: Option<&'a Path>,
 }
 
@@ -109,9 +111,19 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         report_json,
         report_detail,
         archive,
+        shard_output,
         coverage_workspace_root,
     } = options;
     validate_coverage_workspace_root(coverage_workspace_root)?;
+    anyhow::ensure!(
+        !shards::has_partition(nextest_args) || shard_output.is_some(),
+        "partitioned collection requires --archive and --shard-output; merge shards before publishing a baseline"
+    );
+    let shard = shard_output.map(shards::ShardOutput::new).transpose()?;
+    let aggregate_profile = shard
+        .as_ref()
+        .map(shards::ShardOutput::profile)
+        .or(aggregate_profile);
     let total_start = Instant::now();
     let project = find_project_root()?;
     let project_root = &project.workspace_root;
@@ -314,15 +326,13 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         binaries_phrase(listing.binaries.len())
     );
     if let Some(path) = build_info_json {
-        let info = serde_json::json!({
-            "workspace-root": project_root,
-            "coverage-git-root": archive.as_ref().map_or(canonical_root.as_path(), archive::ExtractedArchive::git_root),
-            "coverage-workspace-root": archive.as_ref().map_or(canonical_workspace_root.as_path(), archive::ExtractedArchive::workspace_root),
-            "canonical-coverage-workspace-root": archive.as_ref().map_or(coverage_workspace_root, archive::ExtractedArchive::coverage_workspace_root),
-            "rust-build-meta": listing.build_meta,
-        });
-        std::fs::write(path, serde_json::to_vec_pretty(&info)?)
-            .with_context(|| format!("writing build information to {}", path.display()))?;
+        write_build_info(
+            path,
+            &project,
+            &listing,
+            archive.as_ref(),
+            coverage_workspace_root,
+        )?;
     }
     let fingerprint = fingerprint::compute(&project, mode)?;
     let env_fingerprint = &fingerprint.hex;
@@ -574,7 +584,12 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
 
     let region_count: usize = mappings.iter().map(|(_, r)| r.len()).sum();
 
-    if let Some(plan) = diff_plan {
+    if shard.is_some() {
+        eprintln!(
+            "collected shard coverage for {} tests ({region_count} ranges)",
+            mappings.len()
+        );
+    } else if let Some(plan) = diff_plan {
         eprintln!(
             "updating coverage for {} test{} ({region_count} range{})...",
             mappings.len(),
@@ -603,11 +618,13 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         )?;
     }
 
-    let evicted = db.gc(env_fingerprint, FINGERPRINT_KEEP)?;
-    if evicted > 0 {
-        let kept = db.fingerprint_count()?;
-        let s = plural_s(evicted);
-        eprintln!("evicted {evicted} stale fingerprint{s} (kept {kept} of {FINGERPRINT_KEEP})");
+    if shard.is_none() {
+        let evicted = db.gc(env_fingerprint, FINGERPRINT_KEEP)?;
+        if evicted > 0 {
+            let kept = db.fingerprint_count()?;
+            let s = plural_s(evicted);
+            eprintln!("evicted {evicted} stale fingerprint{s} (kept {kept} of {FINGERPRINT_KEEP})");
+        }
     }
 
     let aggregate_result = aggregate_profile.map_or(Ok(()), |output| {
@@ -621,29 +638,34 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         if let Some(error) = aggregate_error {
             bail!("{error}");
         }
-        // Include setup and discovery profiles outside the test shim.
-        for entry in std::fs::read_dir(&build_dir)? {
-            let path = entry?.path();
-            if path.extension().is_some_and(|ext| ext == "profraw") {
-                crate::aggregate::add(&aggregate_dir, &llvm_profdata, &path)?;
+        // Shards merge test-process profiles only; do not multiply counters
+        // from the repeated Nextest discovery phase by the shard count.
+        if shard.is_none() {
+            for entry in std::fs::read_dir(&build_dir)? {
+                let path = entry?.path();
+                if path.extension().is_some_and(|ext| ext == "profraw") {
+                    crate::aggregate::add(&aggregate_dir, &llvm_profdata, &path)?;
+                }
             }
         }
         crate::aggregate::finish(&aggregate_dir, &llvm_profdata, output)
     });
 
-    eprintln!(
-        "done. {} test{}, {} range{} stored in {} ({:.1}s total)",
-        mappings.len(),
-        plural_s(mappings.len()),
-        region_count,
-        plural_s(region_count),
-        state
-            .database()
-            .strip_prefix(project_root)
-            .unwrap_or(&state.database())
-            .display(),
-        total_start.elapsed().as_secs_f64(),
-    );
+    if shard.is_none() {
+        eprintln!(
+            "done. {} test{}, {} range{} stored in {} ({:.1}s total)",
+            mappings.len(),
+            plural_s(mappings.len()),
+            region_count,
+            plural_s(region_count),
+            state
+                .database()
+                .strip_prefix(project_root)
+                .unwrap_or(&state.database())
+                .display(),
+            total_start.elapsed().as_secs_f64(),
+        );
+    }
     remove_staging_dirs(&[&profraw_dir, &results_dir, &function_maps_dir])?;
     // Preserve nextest's failure code, but never report success if the
     // requested aggregate could not be produced. The DB is already stored.
@@ -653,11 +675,59 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         }
     } else {
         aggregate_result.context("aggregate profile unavailable")?;
+        if let Some(shard) = shard {
+            let archive = archive.as_ref().context("shard requires an archive")?;
+            anyhow::ensure!(
+                git_head_sha(project_root)? == collect_sha
+                    && !git_working_tree_dirty(project_root)?,
+                "checkout changed during shard execution"
+            );
+            shard.publish(
+                archive,
+                collect_sha,
+                fingerprint.hex,
+                shards::inventory(&listing),
+                mappings,
+            )?;
+        }
         if let (Some(_), Some(archive)) = (build_info_json, archive) {
             archive.retain();
         }
     }
     Ok(nextest_exit)
+}
+
+/// The report consumer uses these exact instrumented objects, not a
+/// directory scan that might accidentally pick up unrelated executables.
+fn write_build_info(
+    path: &Path,
+    project: &ProjectRoot,
+    listing: &Listing,
+    archive: Option<&archive::ExtractedArchive>,
+    coverage_workspace_root: Option<&Path>,
+) -> Result<()> {
+    let physical_root =
+        canonicalize_no_verbatim(project.git_root.as_deref().context("missing Git root")?)?;
+    let physical_workspace = canonicalize_no_verbatim(&project.workspace_root)?;
+    let metadata = archive.map_or(&project.metadata, archive::ExtractedArchive::metadata);
+    let executables = listing.executables(metadata)?;
+    let objects: BTreeSet<&Path> = listing
+        .binaries
+        .iter()
+        .chain(&executables)
+        .map(|entry| entry.binary_path.as_path())
+        .collect();
+    anyhow::ensure!(!objects.is_empty(), "no instrumented coverage objects");
+    let info = serde_json::json!({
+        "workspace-root": &project.workspace_root,
+        "coverage-git-root": archive.map_or(physical_root.as_path(), archive::ExtractedArchive::git_root),
+        "coverage-workspace-root": archive.map_or(physical_workspace.as_path(), archive::ExtractedArchive::workspace_root),
+        "canonical-coverage-workspace-root": archive.map_or(coverage_workspace_root, archive::ExtractedArchive::coverage_workspace_root),
+        "coverage-objects": objects,
+        "rust-build-meta": listing.build_meta,
+    });
+    std::fs::write(path, serde_json::to_vec_pretty(&info)?)
+        .with_context(|| format!("writing build information to {}", path.display()))
 }
 
 /// Selection against the prior baseline, using precisely the test listing
@@ -1553,11 +1623,18 @@ impl Listing {
             .get("target-directory")
             .and_then(|v| v.as_str())
             .context("nextest build metadata missing target-directory")?;
+        let members: BTreeSet<&str> = metadata["workspace_members"]
+            .as_array()
+            .context("Cargo metadata missing workspace members")?
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
         let names: BTreeMap<_, _> = metadata["packages"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|pkg| Some((pkg["id"].as_str()?, pkg["name"].as_str()?)))
+            .filter(|(id, _)| members.contains(id))
             .collect();
         let mut entries = Vec::new();
         let mut paths = BTreeMap::new();

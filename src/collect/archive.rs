@@ -45,7 +45,7 @@ fn receipt_path(archive: &Path) -> PathBuf {
     name.into()
 }
 
-fn sha256(path: &Path) -> Result<String> {
+pub(super) fn sha256(path: &Path) -> Result<String> {
     let mut reader = BufReader::new(File::open(path)?);
     let mut digest = Sha256::new();
     let mut buffer = vec![0_u8; 1024 * 1024];
@@ -169,6 +169,7 @@ pub(crate) fn prepare(
 
 pub(crate) struct ExtractedArchive {
     receipt: Receipt,
+    identity: String,
     directory: tempfile::TempDir,
     metadata: serde_json::Value,
 }
@@ -181,7 +182,9 @@ impl ExtractedArchive {
         destination: &Path,
     ) -> Result<Self> {
         let path = path.canonicalize()?;
-        let receipt: Receipt = serde_json::from_reader(File::open(receipt_path(&path))?)?;
+        let receipt_bytes = fs::read(receipt_path(&path))?;
+        let identity = format!("{:x}", Sha256::digest(&receipt_bytes));
+        let receipt: Receipt = serde_json::from_slice(&receipt_bytes)?;
         ensure!(receipt.version == 1, "unsupported archive receipt version");
         super::validate_coverage_workspace_root(receipt.coverage_workspace_root.as_deref())?;
         ensure!(
@@ -228,9 +231,14 @@ impl ExtractedArchive {
         )?)?;
         Ok(Self {
             receipt,
+            identity,
             directory,
             metadata,
         })
+    }
+
+    pub(super) fn identity(&self) -> &str {
+        &self.identity
     }
 
     pub(super) fn target(&self) -> PathBuf {
