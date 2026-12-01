@@ -64,6 +64,11 @@ fn aggregate_keeps_exact_counts_across_compaction_batches() {
 
     // Read the actual compiler's binary metadata rather than depending on
     // Cargo's current intermediate artifact layout.
+    let build_dir = dir.join("target/affected/build");
+    let build_config = format!(
+        "build.build-dir={}",
+        toml_edit::Value::from(build_dir.to_str().unwrap())
+    );
     let list = Command::new("cargo")
         .args([
             "nextest",
@@ -72,7 +77,8 @@ fn aggregate_keeps_exact_counts_across_compaction_batches() {
             "json",
             "--target-dir",
         ])
-        .arg(dir.join("target/affected/build"))
+        .arg(&build_dir)
+        .args(["--config", &build_config])
         .env("RUSTFLAGS", "-C instrument-coverage")
         .env(
             "LLVM_PROFILE_FILE",
@@ -275,4 +281,44 @@ fn empty_selection_cannot_report_success_with_a_stale_profile() {
     assert!(log.contains("aggregate profile unavailable"), "{log}");
     assert!(!output.exists(), "{log}");
     assert_no_staging_dirs(dir, "empty selection with aggregate");
+}
+
+#[test]
+fn collection_retains_binaries_despite_inherited_build_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write_two_module_project(dir, "sample_retained_coverage");
+    init_git_with_initial_commit(dir);
+    let state = dir.join("target/affected");
+    let profile = state.join("aggregate.profdata");
+    let metadata = state.join("build-info.json");
+    let inherited = dir.join("target/unrelated-intermediates");
+    let result = cargo_affected_with_env(
+        dir,
+        &[
+            "affected",
+            "collect",
+            "--aggregate-profile",
+            profile.to_str().unwrap(),
+            "--build-info-json",
+            metadata.to_str().unwrap(),
+        ],
+        &[("CARGO_BUILD_BUILD_DIR", inherited.to_str().unwrap())],
+    );
+    assert!(result.status.success(), "{}", combined_output(&result));
+    let info: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(metadata).unwrap()).unwrap();
+    let build = &info["rust-build-meta"];
+    let expected = state.join("build").canonicalize().unwrap();
+    let target = build["target-directory"].as_str().unwrap();
+    let intermediates = build["build-directory"].as_str().unwrap_or(target);
+    for path in [target, intermediates] {
+        assert_eq!(PathBuf::from(path).canonicalize().unwrap(), expected);
+    }
+    assert!(profile.is_file());
+    assert!(
+        !inherited.exists(),
+        "collection used the inherited build directory"
+    );
+    assert_no_staging_dirs(dir, "retained collect");
 }

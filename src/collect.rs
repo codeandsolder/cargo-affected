@@ -396,12 +396,10 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
     // that build helper binaries match the runner's target-dir without
     // having to know cargo-affected's specific layout.
     let mut cmd = Command::new("cargo");
-    cmd.arg("nextest")
-        .arg("run")
-        .arg("--config")
+    cmd.arg("nextest").arg("run");
+    retained_build_args(&mut cmd, &build_dir)?;
+    cmd.arg("--config")
         .arg(&runner_config)
-        .arg("--target-dir")
-        .arg(&build_dir)
         // `--no-tests=warn` so a filter that matches nothing real (every
         // selected test absent from the listing — common in `--diff` after
         // renames/deletions) doesn't make nextest exit non-zero. We
@@ -1571,12 +1569,28 @@ pub(crate) struct BinaryEntry {
     pub(crate) binary_path: PathBuf,
 }
 
+/// Keep both final and intermediate instrumented artifacts alive until
+/// collection and any external coverage export have consumed them. A
+/// target-dir alone does not override Cargo's separate build.build-dir,
+/// which may point at a transient per-command lease.
+fn retained_build_args(cmd: &mut Command, dir: &Path) -> Result<()> {
+    let path = dir
+        .to_str()
+        .context("coverage build directory is not UTF-8")?;
+    let value = toml_edit::Value::from(path);
+    cmd.arg("--target-dir")
+        .arg(dir)
+        .arg("--config")
+        .arg(format!("build.build-dir={value}"));
+    Ok(())
+}
+
 /// Enumerate all tests via `cargo nextest list --message-format json`.
 ///
 /// `rustflags_override` sets RUSTFLAGS in the child env (collect passes
 /// `-C instrument-coverage`; run/status leave it `None` to inherit the user's
 /// environment). `build_dir`, when set, routes build artifacts into that
-/// directory (via `--target-dir`) and points LLVM_PROFILE_FILE at the same
+/// directory (via explicit target-dir and build-dir) and points LLVM_PROFILE_FILE at the same
 /// directory so build-script profraws land alongside cargo's debug/ tree
 /// rather than in the project root. Only collect passes this — run/status
 /// reuse the user's default target/.
@@ -1614,7 +1628,7 @@ pub(crate) fn nextest_list(
         rf.apply(&mut cmd);
     }
     if let Some(dir) = build_dir {
-        cmd.arg("--target-dir").arg(dir);
+        retained_build_args(&mut cmd, dir)?;
         cmd.env("LLVM_PROFILE_FILE", dir.join("build-%p-%m.profraw"));
     }
     for a in splice_filter_expr(list_args, filter_expr) {
