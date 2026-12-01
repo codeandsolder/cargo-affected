@@ -54,6 +54,8 @@
 //!    + collect_sha in the DB keyed by (binary_id, test_name).
 
 pub(crate) mod archive;
+pub(crate) mod shards;
+pub(crate) mod weighted;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -94,6 +96,9 @@ pub(crate) struct CollectOptions<'a> {
     pub(crate) report_json: Option<&'a Path>,
     pub(crate) report_detail: selection::DiagnosticDetail,
     pub(crate) archive: Option<&'a Path>,
+    pub(crate) shard_output: Option<&'a Path>,
+    pub(crate) weighted_partition: Option<weighted::Partition>,
+    pub(crate) test_timings: Option<&'a Path>,
     pub(crate) coverage_workspace_root: Option<&'a Path>,
 }
 
@@ -109,9 +114,25 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         report_json,
         report_detail,
         archive,
+        shard_output,
+        weighted_partition,
+        test_timings,
         coverage_workspace_root,
     } = options;
     validate_coverage_workspace_root(coverage_workspace_root)?;
+    anyhow::ensure!(
+        !shards::has_partition(nextest_args) || shard_output.is_some(),
+        "partitioned collection requires --archive and --shard-output; merge shards before publishing a baseline"
+    );
+    anyhow::ensure!(
+        weighted_partition.is_none() || !shards::has_partition(nextest_args),
+        "weighted partition cannot be combined with Nextest --partition"
+    );
+    let shard = shard_output.map(shards::ShardOutput::new).transpose()?;
+    let aggregate_profile = shard
+        .as_ref()
+        .map(shards::ShardOutput::profile)
+        .or(aggregate_profile);
     let total_start = Instant::now();
     let project = find_project_root()?;
     let project_root = &project.workspace_root;
@@ -314,15 +335,13 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         binaries_phrase(listing.binaries.len())
     );
     if let Some(path) = build_info_json {
-        let info = serde_json::json!({
-            "workspace-root": project_root,
-            "coverage-git-root": archive.as_ref().map_or(canonical_root.as_path(), archive::ExtractedArchive::git_root),
-            "coverage-workspace-root": archive.as_ref().map_or(canonical_workspace_root.as_path(), archive::ExtractedArchive::workspace_root),
-            "canonical-coverage-workspace-root": archive.as_ref().map_or(coverage_workspace_root, archive::ExtractedArchive::coverage_workspace_root),
-            "rust-build-meta": listing.build_meta,
-        });
-        std::fs::write(path, serde_json::to_vec_pretty(&info)?)
-            .with_context(|| format!("writing build information to {}", path.display()))?;
+        write_build_info(
+            path,
+            &project,
+            &listing,
+            archive.as_ref(),
+            coverage_workspace_root,
+        )?;
     }
     let fingerprint = fingerprint::compute(&project, mode)?;
     let env_fingerprint = &fingerprint.hex;
@@ -383,7 +402,14 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
     // Resolve the binary half of extraction before any test runs. Only the
     // binaries this run will actually touch need a map — a `--diff` collect
     // rerunning three tests shouldn't pay to export a whole workspace.
-    let mapped = binaries_for_run(&listing, diff_plan.as_ref());
+    let selected = weighted_partition
+        .map(|partition| weighted::select(&listing, partition, test_timings))
+        .transpose()?;
+    let mut mapped = binaries_for_run(&listing, diff_plan.as_ref());
+    if let Some(selected) = &selected {
+        let binaries: BTreeSet<_> = selected.iter().map(|id| id.binary_id.as_str()).collect();
+        mapped.retain(|binary| binaries.contains(binary.binary_id.as_str()));
+    }
     eprintln!(
         "exporting coverage maps for {}...",
         binaries_phrase(mapped.len())
@@ -429,43 +455,55 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
     // — same convention cargo-llvm-cov uses, which lets nextest setup-scripts
     // that build helper binaries match the runner's target-dir without
     // having to know cargo-affected's specific layout.
-    let mut cmd = Command::new("cargo");
-    cmd.arg("nextest").arg("run");
-    build.configure(&mut cmd, project_root)?;
-    cmd.arg("--config")
-        .arg(&runner_config)
-        // `--no-tests=warn` so a filter that matches nothing real (every
-        // selected test absent from the listing — common in `--diff` after
-        // renames/deletions) doesn't make nextest exit non-zero. We
-        // discriminate the legitimate "all phantoms" case from a build
-        // failure in `handle_no_results` using the diff plan's live-vs-phantom
-        // split, not nextest's exit code.
-        .arg("--no-tests=warn")
-        // The runner shim extracts each test's coverage in-process and writes
-        // a result file; it needs the staging locations, llvm-profdata, and
-        // the function maps exported above. Names are shared constants so the
-        // setter here can't drift from the reader.
-        .env(shim::ENV_PROFRAW_BASE, &profraw_dir)
-        .env(shim::ENV_RESULTS_DIR, &results_dir)
-        .env(shim::ENV_LLVM_PROFDATA, &llvm_profdata)
-        .env(shim::ENV_FUNCTION_MAPS_DIR, &function_maps_dir)
-        // Catches build-script profraw before the runner shim kicks in for tests.
-        .env("LLVM_PROFILE_FILE", build_dir.join("build-%p-%m.profraw"))
-        .current_dir(project_root);
-    let filter_config = match &diff_plan {
-        Some(plan) => {
-            let config = write_nextest_config(project_root, &state, &plan.filter_expr())?;
-            cmd.arg("--config-file").arg(&config);
-            Some(config)
+    let filter_config = diff_plan
+        .as_ref()
+        .map(|plan| write_nextest_config(project_root, &state, &plan.filter_expr()))
+        .transpose()?;
+    let run_nextest = |args: &[String]| -> Result<i32> {
+        let mut cmd = Command::new("cargo");
+        cmd.arg("nextest").arg("run");
+        build.configure(&mut cmd, project_root)?;
+        cmd.arg("--config")
+            .arg(&runner_config)
+            // `--no-tests=warn` so a filter that matches nothing real (every
+            // selected test absent from the listing — common in `--diff` after
+            // renames/deletions) doesn't make nextest exit non-zero. We
+            // discriminate the legitimate "all phantoms" case from a build
+            // failure in `handle_no_results` using the diff plan's live-vs-phantom
+            // split, not nextest's exit code.
+            .arg("--no-tests=warn")
+            // The runner shim extracts each test's coverage in-process and writes
+            // a result file; it needs the staging locations, llvm-profdata, and
+            // the function maps exported above. Names are shared constants so the
+            // setter here can't drift from the reader.
+            .env(shim::ENV_PROFRAW_BASE, &profraw_dir)
+            .env(shim::ENV_RESULTS_DIR, &results_dir)
+            .env(shim::ENV_LLVM_PROFDATA, &llvm_profdata)
+            .env(shim::ENV_FUNCTION_MAPS_DIR, &function_maps_dir)
+            // Catches build-script profraw before the runner shim kicks in for tests.
+            .env("LLVM_PROFILE_FILE", build_dir.join("build-%p-%m.profraw"))
+            .current_dir(project_root);
+        if let Some(config) = &filter_config {
+            cmd.arg("--config-file").arg(config);
         }
-        None => None,
+        cmd.args(args);
+        let status = cmd.status().context("failed to run cargo nextest run")?;
+        Ok(status.code().unwrap_or(1))
     };
-    for a in nextest_args {
-        cmd.arg(a);
-    }
     eprintln!("running tests (each extracts its own coverage as it finishes)...");
-    let status = cmd.status().context("failed to run cargo nextest run")?;
-    let nextest_exit = status.code().unwrap_or(1);
+    let nextest_exit = if let Some(selected) = &selected {
+        let args = args_without_filtersets(nextest_args);
+        let mut exit = 0;
+        for filter in weighted::filters(selected) {
+            let code = run_nextest(&splice_filter_expr(&args, Some(&filter)))?;
+            if code != 0 {
+                exit = code;
+            }
+        }
+        exit
+    } else {
+        run_nextest(nextest_args)?
+    };
 
     if let Some(config) = &filter_config {
         // Best-effort cleanup; a stale file in gitignored target/ is harmless.
@@ -515,6 +553,27 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         }
     })?;
     if count == 0 {
+        // A valid partition can be empty, especially when several independent
+        // scopes share a shard matrix. Publish the empty receipt only after
+        // successful execution; the final exact union still proves completeness.
+        if nextest_exit == 0 && shard.is_some() {
+            remove_staging_dirs(&[&profraw_dir, &results_dir, &function_maps_dir])?;
+            let archive = archive.as_ref().context("shard requires an archive")?;
+            anyhow::ensure!(
+                git_head_sha(project_root)? == collect_sha
+                    && !git_working_tree_dirty(project_root)?,
+                "checkout changed during shard execution"
+            );
+            shard.context("missing shard output")?.publish(
+                archive,
+                collect_sha,
+                fingerprint.hex,
+                shards::inventory(&listing),
+                selected.as_ref(),
+                mappings,
+            )?;
+            return Ok(0);
+        }
         let exit = handle_no_results(
             &mut db,
             env_fingerprint,
@@ -574,7 +633,12 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
 
     let region_count: usize = mappings.iter().map(|(_, r)| r.len()).sum();
 
-    if let Some(plan) = diff_plan {
+    if shard.is_some() {
+        eprintln!(
+            "collected shard coverage for {} tests ({region_count} ranges)",
+            mappings.len()
+        );
+    } else if let Some(plan) = diff_plan {
         eprintln!(
             "updating coverage for {} test{} ({region_count} range{})...",
             mappings.len(),
@@ -603,11 +667,13 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         )?;
     }
 
-    let evicted = db.gc(env_fingerprint, FINGERPRINT_KEEP)?;
-    if evicted > 0 {
-        let kept = db.fingerprint_count()?;
-        let s = plural_s(evicted);
-        eprintln!("evicted {evicted} stale fingerprint{s} (kept {kept} of {FINGERPRINT_KEEP})");
+    if shard.is_none() {
+        let evicted = db.gc(env_fingerprint, FINGERPRINT_KEEP)?;
+        if evicted > 0 {
+            let kept = db.fingerprint_count()?;
+            let s = plural_s(evicted);
+            eprintln!("evicted {evicted} stale fingerprint{s} (kept {kept} of {FINGERPRINT_KEEP})");
+        }
     }
 
     let aggregate_result = aggregate_profile.map_or(Ok(()), |output| {
@@ -621,29 +687,34 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         if let Some(error) = aggregate_error {
             bail!("{error}");
         }
-        // Include setup and discovery profiles outside the test shim.
-        for entry in std::fs::read_dir(&build_dir)? {
-            let path = entry?.path();
-            if path.extension().is_some_and(|ext| ext == "profraw") {
-                crate::aggregate::add(&aggregate_dir, &llvm_profdata, &path)?;
+        // Shards merge test-process profiles only; do not multiply counters
+        // from the repeated Nextest discovery phase by the shard count.
+        if shard.is_none() {
+            for entry in std::fs::read_dir(&build_dir)? {
+                let path = entry?.path();
+                if path.extension().is_some_and(|ext| ext == "profraw") {
+                    crate::aggregate::add(&aggregate_dir, &llvm_profdata, &path)?;
+                }
             }
         }
         crate::aggregate::finish(&aggregate_dir, &llvm_profdata, output)
     });
 
-    eprintln!(
-        "done. {} test{}, {} range{} stored in {} ({:.1}s total)",
-        mappings.len(),
-        plural_s(mappings.len()),
-        region_count,
-        plural_s(region_count),
-        state
-            .database()
-            .strip_prefix(project_root)
-            .unwrap_or(&state.database())
-            .display(),
-        total_start.elapsed().as_secs_f64(),
-    );
+    if shard.is_none() {
+        eprintln!(
+            "done. {} test{}, {} range{} stored in {} ({:.1}s total)",
+            mappings.len(),
+            plural_s(mappings.len()),
+            region_count,
+            plural_s(region_count),
+            state
+                .database()
+                .strip_prefix(project_root)
+                .unwrap_or(&state.database())
+                .display(),
+            total_start.elapsed().as_secs_f64(),
+        );
+    }
     remove_staging_dirs(&[&profraw_dir, &results_dir, &function_maps_dir])?;
     // Preserve nextest's failure code, but never report success if the
     // requested aggregate could not be produced. The DB is already stored.
@@ -653,11 +724,60 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         }
     } else {
         aggregate_result.context("aggregate profile unavailable")?;
+        if let Some(shard) = shard {
+            let archive = archive.as_ref().context("shard requires an archive")?;
+            anyhow::ensure!(
+                git_head_sha(project_root)? == collect_sha
+                    && !git_working_tree_dirty(project_root)?,
+                "checkout changed during shard execution"
+            );
+            shard.publish(
+                archive,
+                collect_sha,
+                fingerprint.hex,
+                shards::inventory(&listing),
+                selected.as_ref(),
+                mappings,
+            )?;
+        }
         if let (Some(_), Some(archive)) = (build_info_json, archive) {
             archive.retain();
         }
     }
     Ok(nextest_exit)
+}
+
+/// The report consumer uses these exact instrumented objects, not a
+/// directory scan that might accidentally pick up unrelated executables.
+fn write_build_info(
+    path: &Path,
+    project: &ProjectRoot,
+    listing: &Listing,
+    archive: Option<&archive::ExtractedArchive>,
+    coverage_workspace_root: Option<&Path>,
+) -> Result<()> {
+    let physical_root =
+        canonicalize_no_verbatim(project.git_root.as_deref().context("missing Git root")?)?;
+    let physical_workspace = canonicalize_no_verbatim(&project.workspace_root)?;
+    let metadata = archive.map_or(&project.metadata, archive::ExtractedArchive::metadata);
+    let executables = listing.executables(metadata)?;
+    let objects: BTreeSet<&Path> = listing
+        .binaries
+        .iter()
+        .chain(&executables)
+        .map(|entry| entry.binary_path.as_path())
+        .collect();
+    anyhow::ensure!(!objects.is_empty(), "no instrumented coverage objects");
+    let info = serde_json::json!({
+        "workspace-root": &project.workspace_root,
+        "coverage-git-root": archive.map_or(physical_root.as_path(), archive::ExtractedArchive::git_root),
+        "coverage-workspace-root": archive.map_or(physical_workspace.as_path(), archive::ExtractedArchive::workspace_root),
+        "canonical-coverage-workspace-root": archive.map_or(coverage_workspace_root, archive::ExtractedArchive::coverage_workspace_root),
+        "coverage-objects": objects,
+        "rust-build-meta": listing.build_meta,
+    });
+    std::fs::write(path, serde_json::to_vec_pretty(&info)?)
+        .with_context(|| format!("writing build information to {}", path.display()))
 }
 
 /// Selection against the prior baseline, using precisely the test listing
@@ -990,10 +1110,10 @@ pub(crate) fn clean_staging_dirs(state: &StateDir) -> Result<usize> {
     for entry in std::fs::read_dir(dir).with_context(|| format!("scanning {}", dir.display()))? {
         let path = entry?.path();
         let is_staging = path.is_dir()
-            && path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| STAGING_DIR_PREFIXES.iter().any(|p| n.starts_with(p)));
+            && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n == archive::BUILD_DIRECTORY
+                    || STAGING_DIR_PREFIXES.iter().any(|p| n.starts_with(p))
+            });
         if is_staging {
             std::fs::remove_dir_all(&path)
                 .with_context(|| format!("failed to remove {}", path.display()))?;
@@ -1235,9 +1355,9 @@ fn handle_no_results(
 /// the short binary name (e.g. `builds`) and so doesn't disambiguate
 /// same-named binaries across workspace crates.
 ///
-/// The expression can be arbitrarily long — it reaches nextest as a
-/// `default-filter` in a config file (see [`write_nextest_config`]), never as
-/// an inline command-line argument, so no OS argv-length limit applies.
+/// Diff collection writes this expression to a config file. Weighted
+/// archive execution batches it to preserve the original profile semantics
+/// without exceeding command-line size limits.
 pub(crate) fn nextest_filter_expr(tests: &[TestId]) -> String {
     if tests.is_empty() {
         return "none()".to_string();
@@ -1254,13 +1374,33 @@ pub(crate) fn nextest_filter_expr(tests: &[TestId]) -> String {
         .map(|(binary_id, names)| {
             let inner = names
                 .iter()
-                .map(|n| format!("test(={n})"))
+                .map(|n| format!("test(={})", escape_matcher(n)))
                 .collect::<Vec<_>>()
                 .join(" | ");
-            format!("(binary_id(={binary_id}) & ({inner}))")
+            format!("(binary_id(={}) & ({inner}))", escape_matcher(binary_id))
         })
         .collect::<Vec<_>>()
         .join(" | ")
+}
+
+/// Escape a literal Nextest equality matcher, including whitespace at the
+/// edges (which the filter parser would otherwise trim).
+fn escape_matcher(value: &str) -> String {
+    use std::fmt::Write as _;
+    let mut escaped = String::new();
+    for c in value.chars() {
+        match c {
+            '\\' | ')' | ',' | '/' => {
+                escaped.push('\\');
+                escaped.push(c);
+            }
+            c if c.is_whitespace() || c.is_control() => {
+                let _ = write!(escaped, "\\u{{{:x}}}", u32::from(c));
+            }
+            c => escaped.push(c),
+        }
+    }
+    escaped
 }
 
 /// Write the nextest config file that pins the run to `filter_expr`, and
@@ -1461,6 +1601,11 @@ fn drop_flags(
     let mut out = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
+        if arg == "--" {
+            out.push(arg.clone());
+            out.extend(iter.cloned());
+            break;
+        }
         let name = arg.split('=').next().unwrap_or(arg);
         if bare.contains(&name) {
             continue;
@@ -1553,11 +1698,18 @@ impl Listing {
             .get("target-directory")
             .and_then(|v| v.as_str())
             .context("nextest build metadata missing target-directory")?;
+        let members: BTreeSet<&str> = metadata["workspace_members"]
+            .as_array()
+            .context("Cargo metadata missing workspace members")?
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
         let names: BTreeMap<_, _> = metadata["packages"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|pkg| Some((pkg["id"].as_str()?, pkg["name"].as_str()?)))
+            .filter(|(id, _)| members.contains(id))
             .collect();
         let mut entries = Vec::new();
         let mut paths = BTreeMap::new();
@@ -2472,10 +2624,12 @@ mod tests {
         std::fs::create_dir_all(affected.join("results-456")).unwrap();
         std::fs::create_dir_all(affected.join("function-maps-789")).unwrap();
         std::fs::create_dir_all(affected.join("build")).unwrap();
+        std::fs::create_dir_all(affected.join(archive::BUILD_DIRECTORY)).unwrap();
         std::fs::write(affected.join("coverage.db"), b"db").unwrap();
 
         let removed = clean_staging_dirs(&StateDir::new(root, None)).unwrap();
-        assert_eq!(removed, 3);
+        assert_eq!(removed, 4);
+        assert!(!affected.join(archive::BUILD_DIRECTORY).exists());
         assert!(!affected.join("profraw-123").exists());
         assert!(!affected.join("results-456").exists());
         assert!(!affected.join("function-maps-789").exists());

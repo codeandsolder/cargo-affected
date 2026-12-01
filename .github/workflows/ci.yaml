@@ -118,7 +118,7 @@ jobs:
         include:
           - os: ubuntu-24.04
             name: linux
-          - os: macos-15
+          - os: macos-15-intel
             name: macos
           - os: windows-2022
             name: windows
@@ -133,10 +133,9 @@ jobs:
       run: rustup component add llvm-tools
 
     - name: Install cargo-nextest
-      uses: baptiste0928/cargo-install@v3
+      uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
       with:
-        crate: cargo-nextest
-        version: "=0.9.152"
+        tool: cargo-nextest@0.9.152
 
     - name: 💰 Cache
       uses: Swatinem/rust-cache@v2

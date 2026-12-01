@@ -151,7 +151,9 @@ CREATE TABLE IF NOT EXISTS fingerprint_components (
 /// overwritten. The (binary_id, test_name) tuple is nextest's actual unit of
 /// test identity, so we use it everywhere — storage keys, filter expressions,
 /// counts.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub(crate) struct TestId {
     pub(crate) binary_id: String,
     pub(crate) test_name: String,

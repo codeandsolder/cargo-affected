@@ -30,7 +30,7 @@ fn lock(dir: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn merge(tool: &Path, inputs: &[PathBuf], output: &Path) -> Result<()> {
+pub(crate) fn merge(tool: &Path, inputs: &[PathBuf], output: &Path) -> Result<()> {
     if inputs.is_empty() {
         bail!("cannot merge an empty aggregate profile");
     }
