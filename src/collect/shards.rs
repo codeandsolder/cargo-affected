@@ -30,7 +30,7 @@ struct Manifest {
     archive_identity: String,
     revision: String,
     fingerprint: String,
-    profile_sha256: String,
+    profile_sha256: Option<String>,
     inventory: BTreeSet<TestId>,
     mappings: Mappings,
 }
@@ -96,12 +96,17 @@ impl ShardOutput {
             ensure!(!ranges.is_empty(), "empty test coverage: {test:?}");
             ensure!(seen.insert(test), "duplicate test in shard: {test:?}");
         }
-        ensure!(!seen.is_empty(), "empty shard");
+        let profile_sha256 = if seen.is_empty() {
+            ensure!(!self.profile.exists(), "empty shard contains a profile");
+            None
+        } else {
+            Some(sha256(&self.profile)?)
+        };
         let manifest = Manifest {
             archive_identity: archive.identity().to_owned(),
             revision,
             fingerprint,
-            profile_sha256: sha256(&self.profile)?,
+            profile_sha256,
             inventory,
             mappings,
         };
@@ -174,17 +179,27 @@ pub(crate) fn merge(options: MergeOptions<'_>, nextest_args: &[String]) -> Resul
             "shard test inventory differs: {}",
             dir.display()
         );
-        ensure!(
-            !manifest.mappings.is_empty(),
-            "empty shard: {}",
-            dir.display()
-        );
         let profile = dir.join("coverage.profdata");
-        ensure!(
-            sha256(&profile)? == manifest.profile_sha256,
-            "shard profile digest mismatch: {}",
-            dir.display()
-        );
+        match manifest.profile_sha256 {
+            Some(digest) => {
+                ensure!(
+                    !manifest.mappings.is_empty(),
+                    "empty shard contains a profile: {}",
+                    dir.display()
+                );
+                ensure!(
+                    sha256(&profile)? == digest,
+                    "shard profile digest mismatch: {}",
+                    dir.display()
+                );
+                profiles.push(profile);
+            }
+            None => ensure!(
+                manifest.mappings.is_empty() && !profile.exists(),
+                "nonempty shard lacks a profile: {}",
+                dir.display()
+            ),
+        }
         for (test, ranges) in manifest.mappings {
             ensure!(
                 remaining.remove(&test),
@@ -193,7 +208,6 @@ pub(crate) fn merge(options: MergeOptions<'_>, nextest_args: &[String]) -> Resul
             ensure!(!ranges.is_empty(), "empty coverage for {test:?}");
             mappings.push((test, ranges));
         }
-        profiles.push(profile);
     }
     ensure!(
         remaining.is_empty(),
@@ -261,7 +275,7 @@ pub(crate) fn merge(options: MergeOptions<'_>, nextest_args: &[String]) -> Resul
     }
     eprintln!(
         "merged {} shards: {} distinct tests, {} coverage ranges",
-        profiles.len(),
+        options.shards.len(),
         mappings.len(),
         mappings
             .iter()

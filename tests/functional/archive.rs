@@ -90,7 +90,7 @@ fn checks_library() {
     fs::remove_dir_all(&producer).unwrap();
 
     let mut bundles = Vec::new();
-    for partition in ["count:1/2", "count:2/2"] {
+    for partition in ["count:1/2", "count:2/2", "count:6/6"] {
         let state = tmp.path().join(partition.replace([':', '/'], "-"));
         let bundle = state.join("bundle");
         fs::create_dir(&state).unwrap();
@@ -113,7 +113,10 @@ fn checks_library() {
         );
         let output = combined_output(&result);
         assert!(result.status.success(), "{partition}: {output}");
-        assert!(bundle.join("coverage.profdata").is_file());
+        assert_eq!(
+            bundle.join("coverage.profdata").is_file(),
+            partition != "count:6/6"
+        );
         assert!(
             !output.contains("Compiling "),
             "archive execution must not compile: {output}"
@@ -162,7 +165,7 @@ fn checks_library() {
     assert!(combined_output(&overlap).contains("duplicate or unexpected shard test"));
     assert!(!profile.exists());
 
-    let result = merge(&[&bundles[0], &bundles[1]]);
+    let result = merge(&[&bundles[0], &bundles[1], &bundles[2]]);
     let output = combined_output(&result);
     assert!(result.status.success(), "{output}");
     assert!(output.contains("5 distinct tests"));

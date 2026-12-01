@@ -525,6 +525,26 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         }
     })?;
     if count == 0 {
+        // A valid partition can be empty, especially when several independent
+        // scopes share a shard matrix. Publish the empty receipt only after
+        // successful execution; the final exact union still proves completeness.
+        if nextest_exit == 0 && shard.is_some() {
+            remove_staging_dirs(&[&profraw_dir, &results_dir, &function_maps_dir])?;
+            let archive = archive.as_ref().context("shard requires an archive")?;
+            anyhow::ensure!(
+                git_head_sha(project_root)? == collect_sha
+                    && !git_working_tree_dirty(project_root)?,
+                "checkout changed during shard execution"
+            );
+            shard.context("missing shard output")?.publish(
+                archive,
+                collect_sha,
+                fingerprint.hex,
+                shards::inventory(&listing),
+                mappings,
+            )?;
+            return Ok(0);
+        }
         let exit = handle_no_results(
             &mut db,
             env_fingerprint,

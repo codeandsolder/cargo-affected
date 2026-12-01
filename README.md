@@ -135,7 +135,9 @@ compile-time path into the build runner.
 Each partition must have an independent state directory and shard output.
 A shard bundle contains only the tests that completed successfully, their
 per-test function ranges and an indexed LLVM profile; it does not replace
-the local coverage baseline. The merge independently enumerates the
+the local coverage baseline. Empty partitions publish an empty receipt,
+so a shared shard matrix also works for scopes with fewer tests than shards.
+The merge independently enumerates the
 unpartitioned selection from the same archive, validates archive identities,
 source revisions, fingerprints, profile digests, and exact disjoint test
 union. Only then does it merge the profiles and publish the full database.
