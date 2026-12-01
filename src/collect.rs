@@ -53,6 +53,8 @@
 //! 7. After nextest exits, read the per-test result files and store mappings
 //!    + collect_sha in the DB keyed by (binary_id, test_name).
 
+pub(crate) mod archive;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -91,6 +93,8 @@ pub(crate) struct CollectOptions<'a> {
     pub(crate) build_info_json: Option<&'a Path>,
     pub(crate) report_json: Option<&'a Path>,
     pub(crate) report_detail: selection::DiagnosticDetail,
+    pub(crate) archive: Option<&'a Path>,
+    pub(crate) coverage_workspace_root: Option<&'a Path>,
 }
 
 pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> Result<i32> {
@@ -104,7 +108,10 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         build_info_json,
         report_json,
         report_detail,
+        archive,
+        coverage_workspace_root,
     } = options;
+    validate_coverage_workspace_root(coverage_workspace_root)?;
     let total_start = Instant::now();
     let project = find_project_root()?;
     let project_root = &project.workspace_root;
@@ -185,8 +192,14 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
     // The matching `cargo affected run` flow leaves --target-dir unset so
     // it reuses target/debug/ — the user's normal cache — since `run`
     // doesn't enable instrumentation.
-    let build_dir = state.path().join("build");
-    std::fs::create_dir_all(&build_dir).context("failed to create build dir")?;
+    let retained_dir = state.path().join("build");
+    std::fs::create_dir_all(&retained_dir).context("failed to create build dir")?;
+    let archive = archive
+        .map(|path| archive::ExtractedArchive::open(path, &project, mode, &retained_dir))
+        .transpose()?;
+    let build_dir = archive
+        .as_ref()
+        .map_or_else(|| retained_dir.clone(), archive::ExtractedArchive::target);
     // Sweep stale build-script profraws from prior collects; they accumulate
     // every time a build.rs reruns under instrumentation and aren't useful
     // between collects (build scripts don't show up in the test coverage we
@@ -249,13 +262,25 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         .collect();
 
     let rustflags = InstrumentFlags::new(mode);
-    mode.verify(
-        project_root,
-        state.path(),
-        &target_triple,
-        &rustflags,
-        &llvm_profdata,
-    )?;
+    if archive.is_none() {
+        mode.verify(
+            project_root,
+            state.path(),
+            &target_triple,
+            &rustflags,
+            &llvm_profdata,
+        )?;
+    }
+    let build = match archive.as_ref() {
+        Some(archive) => NextestBuild::Archive {
+            flags: &rustflags,
+            archive,
+        },
+        None => NextestBuild::Cargo {
+            flags: Some(&rustflags),
+            directory: Some(&build_dir),
+        },
+    };
 
     // List first. Gives us the stable (package, target, kind) → binary_id map
     // we'll use to disambiguate same-basename binaries (e.g. two crates with
@@ -265,13 +290,7 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
     // state — status/run will compare against that same state.
     eprintln!("listing tests with cargo nextest list...");
     let build_args = args_for_listing(nextest_args);
-    let listing = nextest_list(
-        project_root,
-        Some(&rustflags),
-        Some(&build_dir),
-        &build_args,
-        None,
-    )?;
+    let listing = nextest_list(project_root, &build, &build_args, None)?;
     if mode == ProfileMode::Continuous {
         let platforms = listing
             .build_meta
@@ -297,6 +316,9 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
     if let Some(path) = build_info_json {
         let info = serde_json::json!({
             "workspace-root": project_root,
+            "coverage-git-root": archive.as_ref().map_or(canonical_root.as_path(), archive::ExtractedArchive::git_root),
+            "coverage-workspace-root": archive.as_ref().map_or(canonical_workspace_root.as_path(), archive::ExtractedArchive::workspace_root),
+            "canonical-coverage-workspace-root": archive.as_ref().map_or(coverage_workspace_root, archive::ExtractedArchive::coverage_workspace_root),
             "rust-build-meta": listing.build_meta,
         });
         std::fs::write(path, serde_json::to_vec_pretty(&info)?)
@@ -316,8 +338,7 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
             fingerprint: &fingerprint,
             listing: &listing,
             build_args: &build_args,
-            rustflags: &rustflags,
-            build_dir: &build_dir,
+            build: &build,
             detail: report_detail,
         };
         if let Err(error) = request.write(path) {
@@ -367,7 +388,10 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         "exporting coverage maps for {}...",
         binaries_phrase(mapped.len())
     );
-    let executables = listing.executables(&project)?;
+    let metadata = archive
+        .as_ref()
+        .map_or(&project.metadata, archive::ExtractedArchive::metadata);
+    let executables = listing.executables(metadata)?;
     eprintln!(
         "exporting coverage maps for {} non-test executable(s)...",
         executables.len()
@@ -380,9 +404,19 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         &llvm_profdata,
         &llvm_cov,
         &MapKeys {
-            root: &canonical_root,
-            workspace_root: &canonical_workspace_root,
+            root: archive.as_ref().map_or(
+                canonical_root.as_path(),
+                archive::ExtractedArchive::git_root,
+            ),
+            workspace_root: archive.as_ref().map_or(
+                canonical_workspace_root.as_path(),
+                archive::ExtractedArchive::workspace_root,
+            ),
             git_prefix: &project.git_prefix,
+            coverage_workspace_root: archive.as_ref().map_or(
+                coverage_workspace_root,
+                archive::ExtractedArchive::coverage_workspace_root,
+            ),
         },
     )?;
 
@@ -397,7 +431,7 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
     // having to know cargo-affected's specific layout.
     let mut cmd = Command::new("cargo");
     cmd.arg("nextest").arg("run");
-    retained_build_args(&mut cmd, &build_dir)?;
+    build.configure(&mut cmd, project_root)?;
     cmd.arg("--config")
         .arg(&runner_config)
         // `--no-tests=warn` so a filter that matches nothing real (every
@@ -418,7 +452,6 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         // Catches build-script profraw before the runner shim kicks in for tests.
         .env("LLVM_PROFILE_FILE", build_dir.join("build-%p-%m.profraw"))
         .current_dir(project_root);
-    rustflags.apply(&mut cmd);
     let filter_config = match &diff_plan {
         Some(plan) => {
             let config = write_nextest_config(project_root, &state, &plan.filter_expr())?;
@@ -620,6 +653,9 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         }
     } else {
         aggregate_result.context("aggregate profile unavailable")?;
+        if let (Some(_), Some(archive)) = (build_info_json, archive) {
+            archive.retain();
+        }
     }
     Ok(nextest_exit)
 }
@@ -632,8 +668,7 @@ struct ShadowReport<'a> {
     fingerprint: &'a Fingerprint,
     listing: &'a Listing,
     build_args: &'a [String],
-    rustflags: &'a InstrumentFlags,
-    build_dir: &'a Path,
+    build: &'a NextestBuild<'a>,
     detail: selection::DiagnosticDetail,
 }
 
@@ -656,8 +691,7 @@ impl ShadowReport<'_> {
                         detail: self.detail,
                     },
                     self.listing,
-                    Some(self.rustflags),
-                    Some(self.build_dir),
+                    self.build,
                 )?;
                 plan::write_selection_report(
                     SelectionReport {
@@ -856,6 +890,21 @@ struct MapKeys<'a> {
     root: &'a Path,
     workspace_root: &'a Path,
     git_prefix: &'a Path,
+    coverage_workspace_root: Option<&'a Path>,
+}
+
+fn validate_coverage_workspace_root(root: Option<&Path>) -> Result<()> {
+    if let Some(root) = root {
+        anyhow::ensure!(
+            root.is_absolute()
+                && root.parent().is_some()
+                && !root
+                    .components()
+                    .any(|part| matches!(part, std::path::Component::ParentDir)),
+            "coverage workspace root must be a non-root absolute path without parent traversal"
+        );
+    }
+    Ok(())
 }
 
 fn export_function_map(
@@ -884,9 +933,14 @@ fn export_function_map(
         );
     }
     let json = String::from_utf8_lossy(&export.stdout);
-    let functions =
-        coverage::build_function_map(&json, keys.root, keys.workspace_root, keys.git_prefix)
-            .with_context(|| format!("failed to read the coverage map of {}", binary.binary_id))?;
+    let functions = coverage::build_function_map(
+        &json,
+        keys.root,
+        keys.workspace_root,
+        keys.git_prefix,
+        keys.coverage_workspace_root,
+    )
+    .with_context(|| format!("failed to read the coverage map of {}", binary.binary_id))?;
     if functions.is_empty() {
         bail!(
             "{} has no instrumented functions under {} — coverage from this binary \
@@ -1486,7 +1540,7 @@ impl Listing {
     /// Nextest reports exact Cargo-built executable paths, relative to its
     /// target directory. Package IDs distinguish similarly named targets and
     /// allow mapping back to the workspace crate-root sentinel graph.
-    fn executables(&self, project: &ProjectRoot) -> Result<Vec<BinaryEntry>> {
+    fn executables(&self, metadata: &serde_json::Value) -> Result<Vec<BinaryEntry>> {
         let Some(packages) = self
             .build_meta
             .get("non-test-binaries")
@@ -1499,7 +1553,7 @@ impl Listing {
             .get("target-directory")
             .and_then(|v| v.as_str())
             .context("nextest build metadata missing target-directory")?;
-        let names: BTreeMap<_, _> = project.metadata["packages"]
+        let names: BTreeMap<_, _> = metadata["packages"]
             .as_array()
             .into_iter()
             .flatten()
@@ -1585,15 +1639,45 @@ fn retained_build_args(cmd: &mut Command, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A single authoritative binary inventory, shared by list, config-rule
+/// resolution and execution. Archive consumers never invoke Cargo builds.
+pub(crate) enum NextestBuild<'a> {
+    Cargo {
+        flags: Option<&'a InstrumentFlags>,
+        directory: Option<&'a Path>,
+    },
+    Archive {
+        flags: &'a InstrumentFlags,
+        archive: &'a archive::ExtractedArchive,
+    },
+}
+
+impl NextestBuild<'_> {
+    fn configure(&self, cmd: &mut Command, workspace: &Path) -> Result<()> {
+        match self {
+            Self::Cargo { flags, directory } => {
+                if let Some(flags) = flags {
+                    flags.apply(cmd);
+                }
+                if let Some(dir) = directory {
+                    retained_build_args(cmd, dir)?;
+                    cmd.env("LLVM_PROFILE_FILE", dir.join("build-%p-%m.profraw"));
+                }
+            }
+            Self::Archive { flags, archive } => {
+                flags.apply(cmd);
+                archive.configure(cmd, workspace);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Enumerate all tests via `cargo nextest list --message-format json`.
 ///
-/// `rustflags_override` sets RUSTFLAGS in the child env (collect passes
-/// `-C instrument-coverage`; run/status leave it `None` to inherit the user's
-/// environment). `build_dir`, when set, routes build artifacts into that
-/// directory (via explicit target-dir and build-dir) and points LLVM_PROFILE_FILE at the same
-/// directory so build-script profraws land alongside cargo's debug/ tree
-/// rather than in the project root. Only collect passes this — run/status
-/// reuse the user's default target/.
+/// The build source supplies either Cargo's instrumented build directory
+/// or the already-extracted Nextest archive metadata. Run/status inherit
+/// Cargo's default build options.
 ///
 /// `list_args` are the cargo build flags and nextest filters (`--features`,
 /// `-p`, positional substrings, `-E` expressions, `--exact`, …) extracted
@@ -1611,8 +1695,7 @@ fn retained_build_args(cmd: &mut Command, dir: &Path) -> Result<()> {
 /// in `list_args` by [`splice_filter_expr`]. Leave `None` for a full listing.
 pub(crate) fn nextest_list(
     project_root: &Path,
-    rustflags_override: Option<&InstrumentFlags>,
-    build_dir: Option<&Path>,
+    build: &NextestBuild<'_>,
     list_args: &[String],
     filter_expr: Option<&str>,
 ) -> Result<Listing> {
@@ -1624,13 +1707,7 @@ pub(crate) fn nextest_list(
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .current_dir(project_root);
-    if let Some(rf) = rustflags_override {
-        rf.apply(&mut cmd);
-    }
-    if let Some(dir) = build_dir {
-        retained_build_args(&mut cmd, dir)?;
-        cmd.env("LLVM_PROFILE_FILE", dir.join("build-%p-%m.profraw"));
-    }
+    build.configure(&mut cmd, project_root)?;
     for a in splice_filter_expr(list_args, filter_expr) {
         cmd.arg(a);
     }

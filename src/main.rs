@@ -52,8 +52,29 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Compile one instrumented Nextest archive for independent test runners.
+    Archive {
+        /// Archive destination (.tar.zst); a verified receipt is written beside it.
+        #[arg(long, value_name = "PATH")]
+        output: PathBuf,
+        /// Absolute source-map prefix corresponding to the workspace root,
+        /// if the compiler records a canonical/remapped workspace path.
+        #[arg(long, value_name = "PATH")]
+        coverage_workspace_root: Option<PathBuf>,
+        /// Arguments to cargo nextest archive, including build target and features.
+        #[arg(last = true)]
+        nextest_args: Vec<String>,
+    },
     /// Collect coverage data for all tests and store in the database.
     Collect {
+        /// Execute a verified instrumented archive without compiling again.
+        /// Pass test-selection and execution options, not Cargo build flags.
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["diff", "allow_dirty"])]
+        archive: Option<PathBuf>,
+        /// Absolute recorded workspace source-map prefix for a direct build.
+        /// Archived builds use the prefix recorded by their producer.
+        #[arg(long, value_name = "PATH", conflicts_with = "archive")]
+        coverage_workspace_root: Option<PathBuf>,
         /// Re-collect coverage only for tests affected by changes since the
         /// last collect, leaving rows for unaffected tests in place. Errors
         /// out if there's no prior collect for the current environment, or
@@ -220,7 +241,20 @@ fn run_action(
 ) -> Result<i32> {
     mode.check_platform()?;
     match action {
+        Action::Archive {
+            output,
+            coverage_workspace_root,
+            nextest_args,
+        } => collect::archive::prepare(
+            &output,
+            state_dir,
+            mode,
+            coverage_workspace_root.as_deref(),
+            &nextest_args,
+        ),
         Action::Collect {
+            archive,
+            coverage_workspace_root,
             diff,
             allow_dirty,
             aggregate_profile,
@@ -239,6 +273,8 @@ fn run_action(
                 build_info_json: build_info_json.as_deref(),
                 report_json: report_json.as_deref(),
                 report_detail,
+                archive: archive.as_deref(),
+                coverage_workspace_root: coverage_workspace_root.as_deref(),
             },
             &nextest_args,
         ),
@@ -341,6 +377,7 @@ mod tests {
             report_json,
             report_detail: _,
             nextest_args,
+            ..
         } = cli.action
         else {
             panic!("expected Collect");

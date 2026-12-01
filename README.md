@@ -110,6 +110,47 @@ cargo affected collect --state-dir target/affected-integration -- --test integra
 cargo affected status --state-dir target/affected-unit -- --lib
 ```
 
+## Compile once, execute elsewhere
+
+With Nextest 0.9.152 or newer, create an instrumented archive once on a
+build runner and transfer both the archive and its adjacent
+`.receipt.json` to execution runners:
+
+```sh
+cargo affected archive --output /artifacts/tests.tar.zst -- --locked --workspace --lib --bins --tests
+cargo affected collect --archive /artifacts/tests.tar.zst --state-dir target/affected-shard-1 --aggregate-profile /artifacts/shard-1.profdata -- --partition count:1/2
+```
+
+All runners must check out the same clean Git revision and use the same
+Rust toolchain, instrumentation mode, build flags environment and Nextest
+version. Build flags belong to `archive`; pass test filters and execution
+flags to `collect`. Collection verifies the archive digest, extracts once
+and reuses its exact binary metadata for listing, rules and execution,
+without compiling. Integration tests that launch Cargo-built executables
+must use Nextest's runtime `NEXTEST_BIN_EXE_<name>` paths, rather than a
+compile-time path into the build runner.
+
+Each partition must have an independent state directory and aggregate
+profile. A partition's coverage database covers only its executed tests;
+it is not a full-suite baseline. The caller must verify disjoint and
+complete test inventory coverage before publishing a merged baseline.
+Indexed profiles from the exact same archive can be combined with
+`llvm-profdata merge`. Build-only profiles are not transported; execution
+and subprocess profiles are included. Use `--build-info-json` when retaining
+the extracted objects for external reports; otherwise they are removed
+automatically after collection.
+
+If a compiler records a canonical workspace root (for example
+`/build` under a managed remote compiler), specify
+`--coverage-workspace-root /build` on archive creation or ordinary
+collection. This maps that recorded prefix to the Git-relative workspace
+prefix while preserving physical source paths. The archive receipt
+carries the mapping to consumers; there is no need to specify it again.
+The prefix must identify the workspace unambiguously, including member
+paths. It must not be a dependency root or a lossy common prefix shared
+by unrelated crates. External reporting tools can use the source roots
+from `--build-info-json` for LLVM path equivalence when the checkout moved.
+
 ## How it works
 
 `collect`:
