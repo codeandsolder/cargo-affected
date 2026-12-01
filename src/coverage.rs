@@ -349,6 +349,7 @@ pub(crate) fn build_function_map(
     canonical_root: &Path,
     canonical_workspace_root: &Path,
     git_prefix: &Path,
+    coverage_workspace_root: Option<&Path>,
 ) -> Result<FunctionMap> {
     let export: CoverageExport =
         serde_json::from_str(json).context("failed to parse llvm-cov export JSON")?;
@@ -376,8 +377,12 @@ pub(crate) fn build_function_map(
                     continue;
                 };
                 let path = Path::new(filename);
-                let Some(utf8) =
-                    to_git_relative(path, canonical_workspace_root, canonical_root, git_prefix)
+                let Some(utf8) = coverage_workspace_root
+                    .and_then(|root| path.strip_prefix(root).ok())
+                    .and_then(|relative| to_db_relative(&git_prefix.join(relative)))
+                    .or_else(|| {
+                        to_git_relative(path, canonical_workspace_root, canonical_root, git_prefix)
+                    })
                 else {
                     continue;
                 };
@@ -555,7 +560,7 @@ mod tests {
             ),
         ]);
 
-        let map = build_function_map(&json, &canon, &canon, Path::new("")).unwrap();
+        let map = build_function_map(&json, &canon, &canon, Path::new(""), None).unwrap();
         assert_eq!(map.len(), 2, "the stdlib function is filtered out: {map:?}");
         assert_eq!(
             map["adds"],
@@ -592,7 +597,7 @@ mod tests {
             &[&lib],
             "[20, 0, 25, 0, 0, 0, 0, 0], [22, 0, 30, 0, 0, 0, 0, 0]",
         )]);
-        let map = build_function_map(&json, &canon, &canon, Path::new("")).unwrap();
+        let map = build_function_map(&json, &canon, &canon, Path::new(""), None).unwrap();
         assert_eq!(map["early_return"][0].line_start, 20);
         assert_eq!(map["early_return"][0].line_end, 30);
     }
@@ -614,7 +619,7 @@ mod tests {
             function_json("id$u8", &[&lib], "[1, 0, 5, 0, 0, 0, 0, 0]"),
             function_json("id$i32", &[&lib], "[1, 0, 5, 0, 0, 0, 0, 0]"),
         ]);
-        let map = build_function_map(&json, &canon, &canon, Path::new("")).unwrap();
+        let map = build_function_map(&json, &canon, &canon, Path::new(""), None).unwrap();
         let ranges = hit_ranges(&["id$u8", "id$i32"], &map).unwrap();
         assert_eq!(ranges.len(), 1);
     }

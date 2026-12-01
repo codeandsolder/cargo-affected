@@ -22,6 +22,7 @@
 //! avoids the foot-gun preemptively.
 
 mod aggregate_profile;
+mod archive;
 mod cache_miss;
 mod clean;
 mod config_rule;

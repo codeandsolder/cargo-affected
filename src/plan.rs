@@ -224,12 +224,21 @@ pub(crate) struct PlanInputs<'a> {
 pub(crate) fn plan(inputs: PlanInputs<'_>) -> Result<Plan> {
     let listing = nextest_list(
         &inputs.project.workspace_root,
-        None,
-        None,
+        &crate::collect::NextestBuild::Cargo {
+            flags: None,
+            directory: None,
+        },
         inputs.build_args,
         None,
     )?;
-    plan_with_listing(inputs, &listing, None, None)
+    plan_with_listing(
+        inputs,
+        &listing,
+        &crate::collect::NextestBuild::Cargo {
+            flags: None,
+            directory: None,
+        },
+    )
 }
 
 /// Reuse the collector's already-built instrumented test listing. Config
@@ -238,8 +247,7 @@ pub(crate) fn plan(inputs: PlanInputs<'_>) -> Result<Plan> {
 pub(crate) fn plan_with_listing(
     inputs: PlanInputs<'_>,
     listing: &Listing,
-    rustflags: Option<&crate::profile::InstrumentFlags>,
-    build_dir: Option<&Path>,
+    build: &crate::collect::NextestBuild<'_>,
 ) -> Result<Plan> {
     let PlanInputs {
         project,
@@ -254,13 +262,7 @@ pub(crate) fn plan_with_listing(
     let changed_ranges = selection::changed_ranges_per_sha(project_root, &reach.reachable)?;
     let changed_paths =
         selection::changed_paths_since(project_root, reach, &changed_ranges, changed_files)?;
-    let config_hits = config::config_rule_hits(
-        project,
-        build_args,
-        &changed_paths.all,
-        rustflags,
-        build_dir,
-    )?;
+    let config_hits = config::config_rule_hits(project, build_args, &changed_paths.all, build)?;
     let selection = selection::select_with_precomputed_ranges(
         db,
         fingerprint_hex,
