@@ -1080,10 +1080,10 @@ pub(crate) fn clean_staging_dirs(state: &StateDir) -> Result<usize> {
     for entry in std::fs::read_dir(dir).with_context(|| format!("scanning {}", dir.display()))? {
         let path = entry?.path();
         let is_staging = path.is_dir()
-            && path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| STAGING_DIR_PREFIXES.iter().any(|p| n.starts_with(p)));
+            && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n == archive::BUILD_DIRECTORY
+                    || STAGING_DIR_PREFIXES.iter().any(|p| n.starts_with(p))
+            });
         if is_staging {
             std::fs::remove_dir_all(&path)
                 .with_context(|| format!("failed to remove {}", path.display()))?;
@@ -2569,10 +2569,12 @@ mod tests {
         std::fs::create_dir_all(affected.join("results-456")).unwrap();
         std::fs::create_dir_all(affected.join("function-maps-789")).unwrap();
         std::fs::create_dir_all(affected.join("build")).unwrap();
+        std::fs::create_dir_all(affected.join(archive::BUILD_DIRECTORY)).unwrap();
         std::fs::write(affected.join("coverage.db"), b"db").unwrap();
 
         let removed = clean_staging_dirs(&StateDir::new(root, None)).unwrap();
-        assert_eq!(removed, 3);
+        assert_eq!(removed, 4);
+        assert!(!affected.join(archive::BUILD_DIRECTORY).exists());
         assert!(!affected.join("profraw-123").exists());
         assert!(!affected.join("results-456").exists());
         assert!(!affected.join("function-maps-789").exists());

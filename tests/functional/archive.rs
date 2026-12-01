@@ -76,6 +76,10 @@ fn checks_library() {
         &env,
     );
     assert!(built.status.success(), "{}", combined_output(&built));
+    assert!(
+        !producer.join("target/affected/archive-build").exists(),
+        "archive producer must release its stable instrumented build directory"
+    );
 
     let cloned = Command::new("git")
         .args(["clone", "-q", "-c", "core.autocrlf=false"])

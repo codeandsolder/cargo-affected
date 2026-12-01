@@ -86,6 +86,41 @@ fn clean_revision(project: &ProjectRoot) -> Result<String> {
     git_head_sha(&project.workspace_root)
 }
 
+// A randomized target/build path changes absolute generated-header paths
+// and can invalidate compiler-cache keys for an otherwise identical build.
+// Reserve one stable, private directory per explicit collector state instead.
+pub(super) const BUILD_DIRECTORY: &str = "archive-build";
+
+struct ArchiveBuild(PathBuf);
+
+impl ArchiveBuild {
+    fn create(state: &StateDir) -> Result<Self> {
+        fs::create_dir_all(state.path())?;
+        let path = state.path().join(BUILD_DIRECTORY);
+        fs::create_dir(&path).with_context(|| {
+            format!(
+                "reserving {} (use a distinct state directory for concurrent producers, or clean abandoned staging)",
+                path.display()
+            )
+        })?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ArchiveBuild {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("warning: removing {}: {error}", self.0.display());
+            }
+        }
+    }
+}
+
 pub(crate) fn prepare(
     output: &Path,
     state_dir: Option<&Path>,
@@ -107,10 +142,13 @@ pub(crate) fn prepare(
         .parent()
         .context("missing archive output directory")?;
     let state = StateDir::new(&project.workspace_root, state_dir);
-    fs::create_dir_all(state.path())?;
-    let build = tempfile::Builder::new()
-        .prefix("archive-build-")
-        .tempdir_in(state.path())?;
+    let build = ArchiveBuild::create(&state)?;
+    ensure!(
+        !parent
+            .canonicalize()?
+            .starts_with(build.path().canonicalize()?),
+        "archive output cannot be inside its disposable build directory"
+    );
     let staged = tempfile::Builder::new()
         .prefix("archive-output-")
         .tempdir_in(parent)?;
@@ -281,5 +319,28 @@ impl ExtractedArchive {
     // collect returns. Its caller owns the state/build cleanup.
     pub(super) fn retain(self) {
         let _ = self.directory.keep();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stable_build_directory_is_exclusive_and_removed_after_use() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = StateDir::new(temp.path(), None);
+        let path = state.path().join(BUILD_DIRECTORY);
+        let first = ArchiveBuild::create(&state).unwrap();
+        assert_eq!(first.path(), path);
+        fs::write(first.path().join("compiler-output"), b"owned").unwrap();
+        assert!(ArchiveBuild::create(&state).is_err());
+        assert_eq!(fs::read(path.join("compiler-output")).unwrap(), b"owned");
+        drop(first);
+        assert!(!path.exists());
+        let next = ArchiveBuild::create(&state).unwrap();
+        assert_eq!(next.path(), path);
+        drop(next);
+        assert!(!path.exists());
     }
 }

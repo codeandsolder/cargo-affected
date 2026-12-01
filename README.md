@@ -132,6 +132,12 @@ without compiling. Integration tests that launch Cargo-built executables
 must use Nextest's runtime `NEXTEST_BIN_EXE_<name>` paths, rather than a
 compile-time path into the build runner.
 
+The producer reserves a stable instrumented build directory under its
+collector state, so repeated builds do not change absolute build paths.
+Concurrent producers need distinct state directories. The build directory
+is removed when the producer exits; use `cargo affected clean` to reclaim
+abandoned staging after an interrupted run.
+
 Each partition must have an independent state directory and shard output.
 A shard bundle contains only the tests that completed successfully, their
 per-test function ranges and an indexed LLVM profile; it does not replace
