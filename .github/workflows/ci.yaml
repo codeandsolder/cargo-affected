@@ -118,7 +118,7 @@ jobs:
         include:
           - os: ubuntu-24.04
             name: linux
-          - os: macos-26
+          - os: macos-15-intel
             name: macos
           - os: windows-2022
             name: windows
