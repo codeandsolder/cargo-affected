@@ -659,11 +659,30 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
             plural_s(mappings.len()),
             plural_s(region_count),
         );
-        db.store_coverage(
+        let target_baseline = if nextest_exit == 0
+            && skipped == 0
+            && !allow_dirty
+            && archive.is_none()
+            && git_head_sha(project_root).is_ok_and(|sha| sha == collect_sha)
+            && git_working_tree_dirty(project_root).is_ok_and(|dirty| !dirty)
+        {
+            crate::prune::Baseline::capture(
+                &project,
+                &listing,
+                &build_args,
+                &collect_sha,
+                mappings.iter().map(|(test, _)| test.clone()).collect(),
+                coverage_workspace_root,
+            )
+        } else {
+            None
+        };
+        db.store_coverage_with_baseline(
             env_fingerprint,
             &fingerprint.components,
             &collect_sha,
             &mappings,
+            target_baseline.as_ref(),
         )?;
     }
 
@@ -1584,6 +1603,28 @@ const FILTERSET_VALUED: &[&str] = &["--filterset", "--filter-expr"];
 /// against 0.9.132 — `-E test(=a) b` matches nothing), so a retained
 /// positional can only narrow a rule's set to the tests `nextest run` would
 /// actually admit.
+/// Replace only Cargo target selectors, preserving package/feature scope
+/// and Nextest's execution and filter arguments. The selector flags must
+/// precede any libtest passthrough separator.
+pub(crate) fn narrow_target_args(args: &[String], selectors: &[String]) -> Vec<String> {
+    let original = drop_flags(
+        args,
+        &[
+            "--lib",
+            "--bins",
+            "--tests",
+            "--examples",
+            "--benches",
+            "--all-targets",
+        ],
+        &["--bin", "--test", "--example", "--bench"],
+        &[],
+    );
+    let mut result = selectors.to_vec();
+    result.extend(original);
+    result
+}
+
 pub(crate) fn args_without_filtersets(list_args: &[String]) -> Vec<String> {
     drop_flags(list_args, &[], FILTERSET_VALUED, &["-E"])
 }

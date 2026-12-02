@@ -34,6 +34,7 @@ use crate::selection::{self, DiagnosticDetail};
 /// tests get built, and a dry run listing a feature-less build would
 /// under-report against a `run -- --features …`.
 pub(crate) fn status(
+    prune_targets: bool,
     verbose: bool,
     state_dir: Option<&Path>,
     mode: crate::profile::ProfileMode,
@@ -189,15 +190,18 @@ pub(crate) fn status(
 
     require_nextest(project_root)?;
     eprintln!("checking for new tests...");
-    let plan = plan::plan(plan::PlanInputs {
-        project: &project,
-        db: &db,
-        fingerprint_hex: &fingerprint.hex,
-        reach: &reach,
-        changed_files: &changed_files,
-        build_args: &args_for_listing(nextest_args),
-        detail,
-    })?;
+    let plan = plan::plan(
+        plan::PlanInputs {
+            project: &project,
+            db: &db,
+            fingerprint_hex: &fingerprint.hex,
+            reach: &reach,
+            changed_files: &changed_files,
+            build_args: &args_for_listing(nextest_args),
+            detail,
+        },
+        prune_targets,
+    )?;
     let sel = &plan.selection;
 
     if let Some(report_path) = report_json {

@@ -650,6 +650,25 @@ pub(crate) fn git_changed_line_ranges(
     parse_unified_diff(&output.stdout)
 }
 
+/// Every changed path, including binary files and deletions. Unlike the
+/// line-range parser, this inventory does not depend on textual hunks.
+pub(crate) fn git_changed_files_since(project_root: &Path, revision: &str) -> Result<Vec<String>> {
+    run_git(
+        project_root,
+        &[
+            "diff",
+            "--no-relative",
+            "--name-only",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            "-z",
+            revision,
+            "--",
+        ],
+    )
+}
+
 /// Files added between `collect_sha` and the working tree (status `A`).
 /// `git_changed_line_ranges` skips these (no OLD-side hunks), and
 /// `git_changed_files` only sees uncommitted changes — so for committed

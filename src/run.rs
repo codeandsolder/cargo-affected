@@ -44,15 +44,26 @@ use crate::selection::{self, DiagnosticDetail};
 /// every stored `collect_sha` missing from the repo. When only some are
 /// missing, `run` proceeds with the reachable subset and surfaces tests
 /// anchored only at missing shas as "stranded".
-pub(crate) fn run(
-    all: bool,
-    verbose: bool,
-    state_dir: Option<&Path>,
-    mode: crate::profile::ProfileMode,
-    report_json: Option<&Path>,
-    detail: DiagnosticDetail,
-    nextest_args: &[String],
-) -> Result<i32> {
+pub(crate) struct RunOptions<'a> {
+    pub(crate) all: bool,
+    pub(crate) prune_targets: bool,
+    pub(crate) verbose: bool,
+    pub(crate) state_dir: Option<&'a Path>,
+    pub(crate) mode: crate::profile::ProfileMode,
+    pub(crate) report_json: Option<&'a Path>,
+    pub(crate) detail: DiagnosticDetail,
+}
+
+pub(crate) fn run(options: RunOptions<'_>, nextest_args: &[String]) -> Result<i32> {
+    let RunOptions {
+        all,
+        prune_targets,
+        verbose,
+        state_dir,
+        mode,
+        report_json,
+        detail,
+    } = options;
     let project = find_project_root()?;
     let project_root = &project.workspace_root;
     let state_dir = StateDir::new(project_root, state_dir);
@@ -180,15 +191,18 @@ pub(crate) fn run(
     // through so each testcase is tagged with the same `filter-match`
     // status `nextest run` will apply.
     let build_args = args_for_listing(nextest_args);
-    let plan = plan::plan(plan::PlanInputs {
-        project: &project,
-        db: &db,
-        fingerprint_hex: &fingerprint.hex,
-        reach: &reach,
-        changed_files: &changed_files,
-        build_args: &build_args,
-        detail,
-    })?;
+    let plan = plan::plan(
+        plan::PlanInputs {
+            project: &project,
+            db: &db,
+            fingerprint_hex: &fingerprint.hex,
+            reach: &reach,
+            changed_files: &changed_files,
+            build_args: &build_args,
+            detail,
+        },
+        prune_targets,
+    )?;
     let sel = &plan.selection;
 
     if let Some(path) = report_json {
@@ -264,7 +278,11 @@ pub(crate) fn run(
     }
 
     let tests: Vec<TestId> = live.into_iter().collect();
-    run_tests(project_root, &state_dir, Some(&tests), nextest_args)
+    let args = plan.target_selectors.as_ref().map_or_else(
+        || nextest_args.to_vec(),
+        |selectors| crate::collect::narrow_target_args(nextest_args, selectors),
+    );
+    run_tests(project_root, &state_dir, Some(&tests), &args)
 }
 
 /// `--all` doesn't require an existing DB; gracefully skip the open if

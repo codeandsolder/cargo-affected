@@ -125,6 +125,12 @@ CREATE TABLE IF NOT EXISTS test_regions (
 -- Benchmark on real workspaces if status/run latency matters.
 CREATE INDEX IF NOT EXISTS idx_test_regions_lookup
     ON test_regions(source_file, env_fingerprint, collect_sha, line_start, line_end);
+-- Optional early-discovery receipts are published with the complete coverage
+-- transaction. Older databases continue to serve ordinary selection.
+CREATE TABLE IF NOT EXISTS target_baselines (
+    env_fingerprint TEXT PRIMARY KEY,
+    receipt TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS fingerprints (
     fingerprint TEXT PRIMARY KEY,
     last_seen TEXT NOT NULL
@@ -420,7 +426,28 @@ impl Db {
         collect_sha: &str,
         mappings: &[(TestId, BTreeSet<HitRange>)],
     ) -> Result<()> {
+        self.store_coverage_with_baseline(fingerprint, components, collect_sha, mappings, None)
+    }
+
+    pub(crate) fn store_coverage_with_baseline(
+        &mut self,
+        fingerprint: &str,
+        components: &[FingerprintComponent],
+        collect_sha: &str,
+        mappings: &[(TestId, BTreeSet<HitRange>)],
+        baseline: Option<&crate::prune::Baseline>,
+    ) -> Result<()> {
         let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM target_baselines WHERE env_fingerprint = ?1",
+            [fingerprint],
+        )?;
+        if let Some(baseline) = baseline {
+            tx.execute(
+                "INSERT INTO target_baselines (env_fingerprint, receipt) VALUES (?1, ?2)",
+                rusqlite::params![fingerprint, serde_json::to_string(baseline)?],
+            )?;
+        }
         tx.execute(
             "DELETE FROM test_regions WHERE env_fingerprint = ?1",
             [fingerprint],
@@ -447,6 +474,10 @@ impl Db {
         mappings: &[(TestId, BTreeSet<HitRange>)],
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM target_baselines WHERE env_fingerprint = ?1",
+            [fingerprint],
+        )?;
         batch_delete_tests(&tx, fingerprint, mappings.iter().map(|(t, _)| t))?;
         insert_mappings(&tx, fingerprint, new_collect_sha, mappings)?;
         upsert_components(&tx, fingerprint, components)?;
@@ -490,6 +521,10 @@ impl Db {
             return Ok(0);
         }
         let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM target_baselines WHERE env_fingerprint = ?1",
+            [fingerprint],
+        )?;
         batch_delete_tests(&tx, fingerprint, to_drop.iter())?;
         tx.commit()
             .map_err(|e| translate_busy(e, "failed to commit prune"))?;
@@ -650,6 +685,38 @@ impl Db {
     /// files the cache "knows about" at the reachable shas — used by
     /// the diagnostic report to set `tracked_by_coverage` on each
     /// changed file in one query rather than N×files lookups.
+    pub(crate) fn target_baseline(
+        &self,
+        fingerprint: &str,
+    ) -> Result<Option<crate::prune::Baseline>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT receipt FROM target_baselines WHERE env_fingerprint = ?1")?;
+        let mut rows = stmt.query([fingerprint])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let json: String = row.get(0)?;
+        Ok(Some(
+            serde_json::from_str(&json).context("invalid target pruning baseline")?,
+        ))
+    }
+
+    pub(crate) fn binaries_covering_file(
+        &self,
+        fingerprint: &str,
+        revision: &str,
+        file: &str,
+    ) -> Result<BTreeSet<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT binary_id FROM test_regions WHERE env_fingerprint = ?1 AND collect_sha = ?2 AND source_file = ?3"
+        )?;
+        let rows = stmt.query_map(rusqlite::params![fingerprint, revision, file], |row| {
+            row.get::<_, String>(0)
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub(crate) fn tracked_files_at_shas(
         &self,
         fingerprint: &str,
@@ -840,6 +907,7 @@ impl Db {
             .transaction()
             .map_err(|e| translate_busy(e, "failed to start clear transaction"))?;
         tx.execute("DELETE FROM test_regions", [])?;
+        tx.execute("DELETE FROM target_baselines", [])?;
         tx.execute("DELETE FROM fingerprints", [])?;
         tx.execute("DELETE FROM fingerprint_components", [])?;
         tx.execute("DELETE FROM meta", [])?;
@@ -871,6 +939,10 @@ impl Db {
         };
 
         for fp in &to_evict {
+            tx.execute(
+                "DELETE FROM target_baselines WHERE env_fingerprint = ?1",
+                [fp],
+            )?;
             tx.execute("DELETE FROM test_regions WHERE env_fingerprint = ?1", [fp])?;
             tx.execute("DELETE FROM fingerprints WHERE fingerprint = ?1", [fp])?;
             tx.execute(
@@ -1013,6 +1085,7 @@ fn migrate_legacy_tables(conn: &Connection) -> Result<()> {
 /// component hashes). The next collect rebuilds them from scratch via the
 /// `CREATE TABLE IF NOT EXISTS` schema.
 fn drop_coverage_tables(conn: &Connection) -> Result<()> {
+    conn.execute("DROP TABLE IF EXISTS target_baselines", [])?;
     conn.execute("DROP TABLE IF EXISTS test_regions", [])?;
     conn.execute("DROP INDEX IF EXISTS idx_test_regions_lookup", [])?;
     conn.execute("DROP TABLE IF EXISTS fingerprints", [])?;

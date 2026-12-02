@@ -198,6 +198,7 @@ pub(crate) struct Plan {
     pub(crate) status: CacheStatus,
     pub(crate) changed_ranges: ChangedRangesBySha,
     pub(crate) changed_paths: ChangedPaths,
+    pub(crate) target_selectors: Option<Vec<String>>,
 }
 
 /// List tests, diff against every reachable `collect_sha`, apply
@@ -221,24 +222,54 @@ pub(crate) struct PlanInputs<'a> {
     pub(crate) detail: DiagnosticDetail,
 }
 
-pub(crate) fn plan(inputs: PlanInputs<'_>) -> Result<Plan> {
+pub(crate) fn plan(inputs: PlanInputs<'_>, prune_targets: bool) -> Result<Plan> {
+    let build = crate::collect::NextestBuild::Cargo {
+        flags: None,
+        directory: None,
+    };
+    if prune_targets {
+        if let Some(targets) = crate::prune::select(
+            inputs.project,
+            inputs.db,
+            inputs.fingerprint_hex,
+            inputs.reach,
+            inputs.changed_files,
+            inputs.build_args,
+        )? {
+            let args = crate::collect::narrow_target_args(inputs.build_args, &targets.selectors);
+            let listing = if targets.selected.is_empty() {
+                Listing {
+                    tests: Vec::new(),
+                    excluded: BTreeSet::new(),
+                    binaries: Vec::new(),
+                    build_meta: serde_json::Value::Null,
+                }
+            } else {
+                nextest_list(&inputs.project.workspace_root, &build, &args, None)?
+            };
+            if targets.accepts(&listing) {
+                eprintln!(
+                    "target pruning: discovering {} of {} binaries",
+                    listing.binaries.len(),
+                    targets.inventory.len()
+                );
+                let mut result = plan_with_listing(inputs, &listing, &build)?;
+                result.target_selectors = Some(targets.selectors);
+                return Ok(result);
+            }
+            eprintln!(
+                "target pruning unavailable: Nextest inventory differs from the recorded scope"
+            );
+        }
+    }
+
     let listing = nextest_list(
         &inputs.project.workspace_root,
-        &crate::collect::NextestBuild::Cargo {
-            flags: None,
-            directory: None,
-        },
+        &build,
         inputs.build_args,
         None,
     )?;
-    plan_with_listing(
-        inputs,
-        &listing,
-        &crate::collect::NextestBuild::Cargo {
-            flags: None,
-            directory: None,
-        },
-    )
+    plan_with_listing(inputs, &listing, &build)
 }
 
 /// Reuse the collector's already-built instrumented test listing. Config
@@ -277,6 +308,7 @@ pub(crate) fn plan_with_listing(
         status: classify_hit_status(reach),
         changed_ranges,
         changed_paths,
+        target_selectors: None,
     })
 }
 

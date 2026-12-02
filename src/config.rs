@@ -137,6 +137,20 @@ impl InputRule {
 /// needs them anyway to tell "nothing changed" from "nothing covers what
 /// changed" — but that's one `git diff --name-only` per reachable sha against
 /// a `nextest list` that has to build the test binaries.
+pub(crate) fn has_matching_rule(
+    project: &ProjectRoot,
+    changed_paths: &BTreeSet<String>,
+) -> Result<bool> {
+    let rules =
+        AffectedConfig::from_metadata(&project.metadata, &project.workspace_root)?.compile()?;
+    Ok(rules.iter().any(|rule| {
+        changed_paths.iter().any(|path| {
+            rule.matcher
+                .is_match(workspace_relative(Path::new(path), &project.git_prefix))
+        })
+    }))
+}
+
 pub(crate) fn config_rule_hits(
     project: &ProjectRoot,
     build_args: &[String],
