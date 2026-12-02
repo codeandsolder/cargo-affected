@@ -74,11 +74,16 @@ fn prune_targets_avoids_unrelated_builds_and_discovers_shared_new_tests() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     write_project(root, "prune_targets_fixture");
-    let collected = run_ok(
-        root,
-        &["affected", "collect", "--", "--workspace"],
-        "ordinary",
-    );
+    // The local managed compiler can canonicalize workspace source paths.
+    // Normal CI needs no override; the managed-runtime fixture explicitly
+    // supplies the same coverage root as production collection.
+    let coverage_root = std::env::var("CARGO_AFFECTED_TEST_COVERAGE_ROOT").ok();
+    let mut collect_args = vec!["affected", "collect"];
+    if let Some(coverage_root) = coverage_root.as_deref() {
+        collect_args.extend(["--coverage-workspace-root", coverage_root]);
+    }
+    collect_args.extend(["--", "--workspace"]);
+    let collected = run_ok(root, &collect_args, "ordinary");
     assert!(
         collected.contains("alpha_works") && collected.contains("beta_works"),
         "{collected}"
