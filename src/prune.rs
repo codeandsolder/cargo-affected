@@ -187,7 +187,7 @@ impl Baseline {
             .filter(|id| !listing.excluded.contains(*id))
             .cloned()
             .collect::<BTreeSet<_>>();
-        if covered != admitted || admitted.is_empty() {
+        if covered != admitted || admitted.is_empty() || !supported_scope(scope) {
             return None;
         }
         let graph = graph(project)?;

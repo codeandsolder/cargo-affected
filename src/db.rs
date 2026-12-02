@@ -680,11 +680,7 @@ impl Db {
         Ok(count as usize)
     }
 
-    /// All distinct `source_file` values referenced by `test_regions`
-    /// rows under `(fingerprint, any sha in shas)`. Returns the set of
-    /// files the cache "knows about" at the reachable shas — used by
-    /// the diagnostic report to set `tracked_by_coverage` on each
-    /// changed file in one query rather than N×files lookups.
+    /// Load the optional early-discovery inventory for this fingerprint.
     pub(crate) fn target_baseline(
         &self,
         fingerprint: &str,
@@ -697,9 +693,13 @@ impl Db {
             return Ok(None);
         };
         let json: String = row.get(0)?;
-        Ok(Some(
-            serde_json::from_str(&json).context("invalid target pruning baseline")?,
-        ))
+        match serde_json::from_str(&json) {
+            Ok(baseline) => Ok(Some(baseline)),
+            Err(error) => {
+                eprintln!("target pruning unavailable: invalid baseline: {error}");
+                Ok(None)
+            }
+        }
     }
 
     pub(crate) fn binaries_covering_file(
@@ -717,6 +717,11 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// All distinct `source_file` values referenced by `test_regions`
+    /// rows under `(fingerprint, any sha in shas)`. Returns the set of
+    /// files the cache "knows about" at the reachable shas — used by
+    /// the diagnostic report to set `tracked_by_coverage` on each
+    /// changed file in one query rather than N×files lookups.
     pub(crate) fn tracked_files_at_shas(
         &self,
         fingerprint: &str,

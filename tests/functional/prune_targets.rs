@@ -3,20 +3,20 @@
 use std::fs;
 use std::path::Path;
 
-use crate::{
-    cargo_affected, cargo_affected_with_env, combined_output, git, init_git_with_initial_commit,
-};
+use crate::{cargo_affected_with_env, combined_output, git, init_git_with_initial_commit};
 
-fn write_project(root: &Path) {
+fn write_project(root: &Path, name: &str) {
     fs::create_dir_all(root.join("src")).unwrap();
     fs::create_dir_all(root.join("tests/shared")).unwrap();
     fs::write(
         root.join("Cargo.toml"),
-        r#"[package]
-name = "prune_targets_fixture"
+        format!(
+            r#"[package]
+name = "{name}"
 version = "0.1.0"
 edition = "2021"
-"#,
+"#
+        ),
     )
     .unwrap();
     fs::write(
@@ -32,8 +32,8 @@ edition = "2021"
         "pub const TAG: u32 = 1;\n",
     )
     .unwrap();
-    fs::write(root.join("tests/alpha_case.rs"), "mod shared;\n#[test]\nfn alpha_works() { assert_eq!(prune_targets_fixture::alpha::value(), 42); assert_eq!(shared::TAG, 1); }\n").unwrap();
-    fs::write(root.join("tests/beta_case.rs"), "mod shared;\n#[test]\nfn beta_works() { assert_eq!(prune_targets_fixture::beta::value(), 7); assert_eq!(shared::TAG, 1); }\n").unwrap();
+    fs::write(root.join("tests/alpha_case.rs"), format!("mod shared;\n#[test]\nfn alpha_works() {{ assert_eq!({name}::alpha::value(), 42); assert_eq!(shared::TAG, 1); }}\n")).unwrap();
+    fs::write(root.join("tests/beta_case.rs"), format!("mod shared;\n#[test]\nfn beta_works() {{ assert_eq!({name}::beta::value(), 7); assert_eq!(shared::TAG, 1); }}\n")).unwrap();
     fs::write(
         root.join("tests/other_case.rs"),
         "#[test]\nfn other_works() { assert_eq!(1 + 1, 2); }\n",
@@ -73,7 +73,7 @@ fn has_dep_info(directory: &Path, target: &str) -> bool {
 fn prune_targets_avoids_unrelated_builds_and_discovers_shared_new_tests() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write_project(root);
+    write_project(root, "prune_targets_fixture");
     let collected = run_ok(
         root,
         &["affected", "collect", "--", "--workspace"],
@@ -219,15 +219,11 @@ fn prune_targets_avoids_unrelated_builds_and_discovers_shared_new_tests() {
 fn pruning_without_a_complete_baseline_retains_normal_discovery() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write_project(root);
-    let result = cargo_affected(
+    write_project(root, "prune_targets_cold_fixture");
+    let result = run_ok(
         root,
         &["affected", "run", "--prune-targets", "--", "--workspace"],
+        "ordinary",
     );
-    assert!(result.status.success(), "{}", combined_output(&result));
-    assert!(
-        combined_output(&result).contains("running all tests"),
-        "{}",
-        combined_output(&result)
-    );
+    assert!(result.contains("running all tests"), "{result}");
 }
