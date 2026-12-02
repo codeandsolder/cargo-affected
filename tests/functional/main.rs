@@ -40,6 +40,7 @@ mod nested_git_root;
 mod new_test;
 mod no_profraw_leak;
 mod partition;
+mod prune_targets;
 mod remapped_paths;
 mod report_json;
 mod run;
