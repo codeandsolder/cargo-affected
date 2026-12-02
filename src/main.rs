@@ -12,6 +12,7 @@ mod fingerprint;
 mod plan;
 mod profile;
 mod project;
+mod prune;
 mod report;
 mod run;
 mod selection;
@@ -143,6 +144,9 @@ enum Action {
         /// Run all tests, skipping coverage-based selection.
         #[arg(long)]
         all: bool,
+        /// Prune unrelated Cargo test targets before Nextest discovery, using a complete coverage baseline.
+        #[arg(long)]
+        prune_targets: bool,
         /// Write a structured JSON diagnostic report to PATH after
         /// selection but before invoking nextest. The report names
         /// the cache status, which inputs differ from any cached
@@ -168,6 +172,9 @@ enum Action {
     },
     /// Show stored coverage data and what would run for current changes.
     Status {
+        /// Predict using the same optional pre-build target pruning as run.
+        #[arg(long)]
+        prune_targets: bool,
         /// Write a structured JSON diagnostic report to PATH. See
         /// docs/report-json.md for the schema.
         #[arg(long, value_name = "PATH")]
@@ -335,24 +342,30 @@ fn run_action(
         ),
         Action::Run {
             all,
+            prune_targets,
             report_json,
             report_detail,
             nextest_args,
         } => run::run(
-            all,
-            verbose,
-            state_dir,
-            mode,
-            report_json.as_deref(),
-            report_detail,
+            run::RunOptions {
+                all,
+                prune_targets,
+                verbose,
+                state_dir,
+                mode,
+                report_json: report_json.as_deref(),
+                detail: report_detail,
+            },
             &nextest_args,
         ),
         Action::Status {
+            prune_targets,
             report_json,
             report_detail,
             nextest_args,
         } => {
             status::status(
+                prune_targets,
                 verbose,
                 state_dir,
                 mode,

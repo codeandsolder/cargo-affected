@@ -659,11 +659,30 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
             plural_s(mappings.len()),
             plural_s(region_count),
         );
-        db.store_coverage(
+        let target_baseline = if nextest_exit == 0
+            && skipped == 0
+            && !allow_dirty
+            && archive.is_none()
+            && git_head_sha(project_root).is_ok_and(|sha| sha == collect_sha)
+            && git_working_tree_dirty(project_root).is_ok_and(|dirty| !dirty)
+        {
+            crate::prune::Baseline::capture(
+                &project,
+                &listing,
+                &build_args,
+                &collect_sha,
+                mappings.iter().map(|(test, _)| test.clone()).collect(),
+                coverage_workspace_root,
+            )
+        } else {
+            None
+        };
+        db.store_coverage_with_baseline(
             env_fingerprint,
             &fingerprint.components,
             &collect_sha,
             &mappings,
+            target_baseline.as_ref(),
         )?;
     }
 
@@ -1573,6 +1592,28 @@ pub(crate) fn args_for_listing(nextest_args: &[String]) -> Vec<String> {
 /// The short `-E` is handled alongside.
 const FILTERSET_VALUED: &[&str] = &["--filterset", "--filter-expr"];
 
+/// Replace only Cargo target selectors, preserving package/feature scope
+/// and Nextest's execution and filter arguments. The selector flags must
+/// precede any libtest passthrough separator.
+pub(crate) fn narrow_target_args(args: &[String], selectors: &[String]) -> Vec<String> {
+    let original = drop_flags(
+        args,
+        &[
+            "--lib",
+            "--bins",
+            "--tests",
+            "--examples",
+            "--benches",
+            "--all-targets",
+        ],
+        &["--bin", "--test", "--example", "--bench"],
+        &[],
+    );
+    let mut result = selectors.to_vec();
+    result.extend(original);
+    result
+}
+
 /// Drop the caller's `-E`/`--filterset` expressions from listing args so a
 /// filterset the *tool* supplies is the only one in play.
 ///
@@ -2182,6 +2223,52 @@ mod tests {
             "(binary_id(=mock-stub::builds) & (test(=builds))) | \
              (binary_id(=worktrunk) & (test(=utils::tests::test_x) | test(=utils::tests::test_y))) | \
              (binary_id(=wt-perf::builds) & (test(=builds)))",
+        );
+    }
+
+    #[test]
+    fn target_narrowing_preserves_the_original_build_scope_and_filters() {
+        let args = [
+            "--workspace",
+            "--exclude",
+            "unrelated",
+            "-p",
+            "member",
+            "--features=a,b",
+            "--all-targets",
+            "--test",
+            "old",
+            "--example=old_example",
+            "--lib",
+            "--locked",
+            "-E",
+            "test(slow)",
+            "--no-fail-fast",
+            "--",
+            "--test",
+            "passthrough",
+        ]
+        .map(str::to_owned);
+        let selectors = ["--lib", "--test=chosen"].map(str::to_owned);
+        assert_eq!(
+            narrow_target_args(&args, &selectors),
+            [
+                "--lib",
+                "--test=chosen",
+                "--workspace",
+                "--exclude",
+                "unrelated",
+                "-p",
+                "member",
+                "--features=a,b",
+                "--locked",
+                "-E",
+                "test(slow)",
+                "--no-fail-fast",
+                "--",
+                "--test",
+                "passthrough"
+            ]
         );
     }
 

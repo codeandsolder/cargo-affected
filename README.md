@@ -344,6 +344,38 @@ Rules are a remedy of last resort, not a substitute for coverage: prefer letting
 `collect` map Rust changes. Reach for a rule only for inputs llvm-cov
 structurally cannot see, and keep periodic full runs for everything else.
 
+### Optional early test-target selection
+
+For projects with many integration-test binaries, use:
+
+```sh
+cargo affected collect -- --workspace --locked
+cargo affected run --prune-targets -- --workspace --locked
+cargo affected status --prune-targets -- --workspace --locked
+```
+
+Ordinary `run` and `status` still use complete Nextest discovery. The
+opt-in mode records a target inventory and direct compiler source inputs
+during successful full collection, combines file-level coverage with those
+inputs, and passes explicit Cargo target selectors **before** Nextest builds
+its test binaries. The existing function-range selection and Nextest filters
+still choose individual tests inside the candidate targets. Unrelated test
+binaries need not be compiled or linked.
+
+Use the same Cargo scope (packages, features, target and filters) for
+collection and selection. Existing databases do not need to be cleared:
+until a complete new collection records the inventory, the normal discovery
+path is used. Changed Cargo target graphs, missing or incomplete baselines,
+matched input rules and unknown/non-Rust or recognized compile-time inputs
+retain ordinary discovery. Binaries without usable direct dep-info are
+always considered. Duplicate target names in a workspace may build more
+than one binary, but individual test identities remain package-qualified.
+
+This is still coverage-based test impact analysis, not a complete compiler
+dependency graph. Tests generated indirectly by arbitrary compile-time code
+or changing external state can escape coverage, as with ordinary affected
+selection. Keep periodic full runs; use `run --all` for full qualification.
+
 ## Comparison with similar tools
 
 The biggest design choice is *how* a tool decides what changed. The headline

@@ -125,6 +125,21 @@ impl InputRule {
     }
 }
 
+/// Check rule globs without resolving their filtersets or building tests.
+pub(crate) fn has_matching_rule(
+    project: &ProjectRoot,
+    changed_paths: &BTreeSet<String>,
+) -> Result<bool> {
+    let rules =
+        AffectedConfig::from_metadata(&project.metadata, &project.workspace_root)?.compile()?;
+    Ok(rules.iter().any(|rule| {
+        changed_paths.iter().any(|path| {
+            rule.matcher
+                .is_match(workspace_relative(Path::new(path), &project.git_prefix))
+        })
+    }))
+}
+
 /// Load the `affected` rules for `project`, and if any, resolve them against
 /// `changed_paths` — every path that differs from any reachable `collect_sha`
 /// or from HEAD, unioned by [`changed_paths_since`](crate::selection::changed_paths_since)
