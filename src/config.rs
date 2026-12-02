@@ -125,18 +125,7 @@ impl InputRule {
     }
 }
 
-/// Load the `affected` rules for `project`, and if any, resolve them against
-/// `changed_paths` — every path that differs from any reachable `collect_sha`
-/// or from HEAD, unioned by [`changed_paths_since`](crate::selection::changed_paths_since)
-/// in [`crate::plan::plan`]. Returns the path→tests map
-/// [`compute`](crate::selection::compute) folds in.
-///
-/// The no-rules fast path returns an empty map without invoking nextest, so a
-/// project without the table still pays nothing for the expensive half. It no
-/// longer skips computing the changed paths — those moved up to `plan`, which
-/// needs them anyway to tell "nothing changed" from "nothing covers what
-/// changed" — but that's one `git diff --name-only` per reachable sha against
-/// a `nextest list` that has to build the test binaries.
+/// Check rule globs without resolving their filtersets or building tests.
 pub(crate) fn has_matching_rule(
     project: &ProjectRoot,
     changed_paths: &BTreeSet<String>,
@@ -151,6 +140,18 @@ pub(crate) fn has_matching_rule(
     }))
 }
 
+/// Load the `affected` rules for `project`, and if any, resolve them against
+/// `changed_paths` — every path that differs from any reachable `collect_sha`
+/// or from HEAD, unioned by [`changed_paths_since`](crate::selection::changed_paths_since)
+/// in [`crate::plan::plan`]. Returns the path→tests map
+/// [`compute`](crate::selection::compute) folds in.
+///
+/// The no-rules fast path returns an empty map without invoking nextest, so a
+/// project without the table still pays nothing for the expensive half. It no
+/// longer skips computing the changed paths — those moved up to `plan`, which
+/// needs them anyway to tell "nothing changed" from "nothing covers what
+/// changed" — but that's one `git diff --name-only` per reachable sha against
+/// a `nextest list` that has to build the test binaries.
 pub(crate) fn config_rule_hits(
     project: &ProjectRoot,
     build_args: &[String],

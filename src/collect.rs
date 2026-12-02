@@ -1592,17 +1592,6 @@ pub(crate) fn args_for_listing(nextest_args: &[String]) -> Vec<String> {
 /// The short `-E` is handled alongside.
 const FILTERSET_VALUED: &[&str] = &["--filterset", "--filter-expr"];
 
-/// Drop the caller's `-E`/`--filterset` expressions from listing args so a
-/// filterset the *tool* supplies is the only one in play.
-///
-/// `cargo nextest list` unions repeated `-E` flags, so resolving a
-/// `[*.metadata.affected]` rule against a listing that still carried the
-/// user's expression would report every test the *user's* expression matches
-/// as a hit for that rule. Positional substring filters need no such
-/// treatment: nextest intersects test-name filters with filtersets (verified
-/// against 0.9.132 — `-E test(=a) b` matches nothing), so a retained
-/// positional can only narrow a rule's set to the tests `nextest run` would
-/// actually admit.
 /// Replace only Cargo target selectors, preserving package/feature scope
 /// and Nextest's execution and filter arguments. The selector flags must
 /// precede any libtest passthrough separator.
@@ -1625,6 +1614,17 @@ pub(crate) fn narrow_target_args(args: &[String], selectors: &[String]) -> Vec<S
     result
 }
 
+/// Drop the caller's `-E`/`--filterset` expressions from listing args so a
+/// filterset the *tool* supplies is the only one in play.
+///
+/// `cargo nextest list` unions repeated `-E` flags, so resolving a
+/// `[*.metadata.affected]` rule against a listing that still carried the
+/// user's expression would report every test the *user's* expression matches
+/// as a hit for that rule. Positional substring filters need no such
+/// treatment: nextest intersects test-name filters with filtersets (verified
+/// against 0.9.132 — `-E test(=a) b` matches nothing), so a retained
+/// positional can only narrow a rule's set to the tests `nextest run` would
+/// actually admit.
 pub(crate) fn args_without_filtersets(list_args: &[String]) -> Vec<String> {
     drop_flags(list_args, &[], FILTERSET_VALUED, &["-E"])
 }
@@ -2223,6 +2223,52 @@ mod tests {
             "(binary_id(=mock-stub::builds) & (test(=builds))) | \
              (binary_id(=worktrunk) & (test(=utils::tests::test_x) | test(=utils::tests::test_y))) | \
              (binary_id(=wt-perf::builds) & (test(=builds)))",
+        );
+    }
+
+    #[test]
+    fn target_narrowing_preserves_the_original_build_scope_and_filters() {
+        let args = [
+            "--workspace",
+            "--exclude",
+            "unrelated",
+            "-p",
+            "member",
+            "--features=a,b",
+            "--all-targets",
+            "--test",
+            "old",
+            "--example=old_example",
+            "--lib",
+            "--locked",
+            "-E",
+            "test(slow)",
+            "--no-fail-fast",
+            "--",
+            "--test",
+            "passthrough",
+        ]
+        .map(str::to_owned);
+        let selectors = ["--lib", "--test=chosen"].map(str::to_owned);
+        assert_eq!(
+            narrow_target_args(&args, &selectors),
+            [
+                "--lib",
+                "--test=chosen",
+                "--workspace",
+                "--exclude",
+                "unrelated",
+                "-p",
+                "member",
+                "--features=a,b",
+                "--locked",
+                "-E",
+                "test(slow)",
+                "--no-fail-fast",
+                "--",
+                "--test",
+                "passthrough"
+            ]
         );
     }
 
