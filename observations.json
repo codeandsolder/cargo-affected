@@ -1,11 +1,7 @@
 {
   "source": "max-sixty/cargo-affected:main",
-  "lastAttempt": 1796364365169,
+  "lastAttempt": 1796364366740,
   "observations": [
-    {
-      "sha": "1db8fae57b771fb0bcad9d5e378dfc69a586ddd2",
-      "firstObserved": 1795962238230
-    },
     {
       "sha": "6e69fc2f8bfcdf730dfa460541b66e3ba54cc761",
       "firstObserved": 1796058452359
@@ -17,6 +13,10 @@
     {
       "sha": "5737e03f6ed4f7cbb9267337fd9e0ff29172ddf4",
       "firstObserved": 1796274987005
+    },
+    {
+      "sha": "d1bca51a9be4a3ba452c92cbde87b4eb069745eb",
+      "firstObserved": 1796364366740
     }
   ]
 }
