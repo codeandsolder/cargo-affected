@@ -185,7 +185,7 @@ from `--build-info-json` for LLVM path equivalence when the checkout moved.
 2. `llvm-cov export` reads each test binary and Cargo-built executable's coverage map once — where every
    instrumented function lives in the source. That doesn't vary per test, and
    it's the expensive part.
-3. `cargo nextest run` runs the tests with `-C instrument-coverage` and a
+3. `cargo nextest run` runs the tests with `-C instrument-coverage` appended to Cargo’s effective rustflags (including environment and target-specific Cargo config) and a
    per-test `LLVM_PROFILE_FILE`.
 4. Each test shim merges its raw profiles with `llvm-profdata`, verifies
    the binary stamp, writes the executed names, and removes the raw profiles.
@@ -194,7 +194,7 @@ from `--build-info-json` for LLVM path equivalence when the checkout moved.
 5. Per `(test, file, function)`, the min/max line span is stored in
    `target/affected/coverage.db` (SQLite), keyed by a fingerprint of
    `Cargo.lock`, all workspace `Cargo.toml`s, `rustc -vV`, `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, and
-   `CARGO_BUILD_TARGET`, and the coverage-mapping/persistence-mode version.
+   `CARGO_BUILD_TARGET`, effective Cargo rustflags and build targets, and the coverage-mapping/persistence-mode version.
    The git HEAD sha is recorded alongside.
 
 `run`:
@@ -294,7 +294,7 @@ CI should still run the full suite.
 - **Build-time inputs not in the fingerprint.** The fingerprint covers
   `Cargo.lock`, workspace `Cargo.toml`s, `rustc -vV`, `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, and
   `CARGO_BUILD_TARGET`. Changes to `build.rs`, `rust-toolchain.toml`, or
-  `.cargo/config.toml` don't currently invalidate the cache.
+  `.cargo/config.toml` settings other than the effective rustflags and build targets don't currently invalidate the cache.
 - **Proc-macro crate source.** A proc-macro's own source files compile into
   a host dylib, not the test binary, so editing a proc-macro crate won't
   reselect its downstream tests.

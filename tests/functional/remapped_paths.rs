@@ -17,8 +17,7 @@
 //! `hit_ranges` matching nothing.
 
 use crate::{
-    cargo_affected_with_env, combined_output, init_git_with_initial_commit,
-    write_two_module_project,
+    cargo_affected_raw, combined_output, init_git_with_initial_commit, write_two_module_project,
 };
 
 #[test]
@@ -43,7 +42,7 @@ fn remapped_source_paths_fail_the_collect() {
         "--remap-path-prefix={}=/elsewhere --remap-path-prefix={canonical}=/elsewhere",
         dir.display(),
     );
-    let collect = cargo_affected_with_env(
+    let collect = cargo_affected_raw(
         dir,
         &["affected", "collect"],
         &[("RUSTFLAGS", remap.as_str())],

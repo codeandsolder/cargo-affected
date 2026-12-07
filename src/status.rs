@@ -55,7 +55,7 @@ pub(crate) fn status(
         if let Some(report_path) = report_json {
             // No DB at all → still emit a partial report naming
             // MissNoCoverage so consumers get a parseable artifact.
-            let fingerprint = fingerprint::compute(&project, mode)?;
+            let fingerprint = fingerprint::compute(&project, mode, nextest_args)?;
             plan::write_full_suite_report(
                 "status",
                 CacheStatus::MissNoCoverage,
@@ -72,7 +72,7 @@ pub(crate) fn status(
         return Ok(());
     }
 
-    let fingerprint = fingerprint::compute(&project, mode)?;
+    let fingerprint = fingerprint::compute(&project, mode, nextest_args)?;
     let db = Db::open(&state_dir)?;
     let Assessment {
         test_count,

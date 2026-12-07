@@ -76,7 +76,7 @@ pub(crate) fn run(options: RunOptions<'_>, nextest_args: &[String]) -> Result<i3
         // cache-aware selection, so an unrelated cache lock or schema
         // reset shouldn't be able to fail or mutate state on this path.
         if let Some(path) = report_json {
-            let fingerprint = fingerprint::compute(&project, mode)?;
+            let fingerprint = fingerprint::compute(&project, mode, nextest_args)?;
             let stored = match open_db_if_present(&state_dir)? {
                 Some(d) => d.stored_fingerprint_snapshots()?,
                 None => vec![],
@@ -97,7 +97,7 @@ pub(crate) fn run(options: RunOptions<'_>, nextest_args: &[String]) -> Result<i3
         return run_tests(project_root, &state_dir, None, nextest_args);
     }
 
-    let fingerprint = fingerprint::compute(&project, mode)?;
+    let fingerprint = fingerprint::compute(&project, mode, nextest_args)?;
     let db = Db::open(&state_dir)?;
     let assessment = plan::assess(project_root, &db, &fingerprint, report_json.is_some())?;
     let Assessment { stored, state, .. } = assessment;

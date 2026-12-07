@@ -26,12 +26,14 @@ mod archive;
 mod cache_miss;
 mod clean;
 mod config_rule;
+mod config_rustflags;
 mod continuous_profile;
 mod db_has_function_ranges;
 mod diff_collect;
 mod dirty;
 mod drift;
 mod duplicate_target_names;
+mod encoded_rustflags;
 mod executable_coverage;
 mod fingerprint;
 mod lib_bin_collision;
@@ -71,6 +73,32 @@ pub(crate) fn cargo_affected(dir: &Path, args: &[&str]) -> Output {
 /// [`cargo_affected`] with extra environment variables — for scenarios that
 /// need to influence the build cargo-affected runs, e.g. via `RUSTFLAGS`.
 pub(crate) fn cargo_affected_with_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    // Managed compilation may record a canonical source root rather than
+    // the fixture's checkout path. Use the same explicit mapping as real
+    // collection, without changing production defaults or failure tests.
+    let coverage_root = std::env::var("CARGO_AFFECTED_TEST_COVERAGE_ROOT").ok();
+    let passthrough = args
+        .iter()
+        .position(|arg| *arg == "--")
+        .unwrap_or(args.len());
+    let mut args = args.to_vec();
+    let own = &args[..passthrough];
+    if let Some(root) = coverage_root.as_deref() {
+        if own.iter().any(|arg| matches!(*arg, "collect" | "archive"))
+            && !own
+                .iter()
+                .any(|arg| matches!(*arg, "--coverage-workspace-root" | "--archive"))
+        {
+            args.splice(
+                passthrough..passthrough,
+                ["--coverage-workspace-root", root],
+            );
+        }
+    }
+    cargo_affected_raw(dir, &args, env)
+}
+
+pub(crate) fn cargo_affected_raw(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     let bin = env!("CARGO_BIN_EXE_cargo-affected");
     let mut cmd = Command::new(bin);
     cmd.args(args).current_dir(dir);
