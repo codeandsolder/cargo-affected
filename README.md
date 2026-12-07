@@ -219,11 +219,12 @@ instrumented descendants write LLVM profiles into the same test-specific
 directory. Function hits from those executables are attributed to the test
 that launched them, including grandchildren; crate-root dependencies are
 included when an executable launch is evidenced or the profile is ambiguous.
-Identical function names in multiple maps are conservatively unioned rather
-than assigned arbitrarily. A direct library call in a single harness profile
-does not acquire the executable's structural sentinel just because the
-executable links the same library. Multiple raw profiles can include a
-child killed before its own entry point; ambiguous matches retain sentinels.
+Raw profiles retain their process/module boundaries: symbols unique to one
+executable constrain shared library symbols to that executable, rather than
+attributing its siblings' crate roots to the test. Ambiguous or inconsistent
+profiles retain all matching owners. A direct library call in the harness
+therefore does not acquire an executable's sentinel, while a child that
+flushes only shared functions retains all plausible sentinels.
 The executable index is built once per collection, not parsed in each
 runner shim. Existing baselines require a fresh collect when the mapping
 version changes.

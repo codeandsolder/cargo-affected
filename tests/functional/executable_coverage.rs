@@ -40,7 +40,7 @@ fn main() {
     .unwrap();
     fs::write(
         dir.join("src/child.rs"),
-        "mod arithmetic;\nfn main() { assert_eq!(arithmetic::answer(), 42); }\n",
+        format!("mod arithmetic;\nfn main() {{ assert_eq!(arithmetic::answer(), 42); assert_eq!({package}::shared(), 42); }}\n"),
     )
     .unwrap();
     fs::write(

@@ -526,16 +526,12 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
             aggregate_errors.push((test_id.clone(), error));
         }
         let ranges = match result.outcome {
-            TestOutcome::Collected {
-                functions,
-                profile_count,
-            } => {
+            TestOutcome::Collected { profiles } => {
                 let Some(map) = maps.tests.get(&test_id.binary_id) else {
                     unknown_binaries.insert(test_id.binary_id);
                     return;
                 };
-                let executed: Vec<_> = functions.iter().map(String::as_str).collect();
-                executable_index.ranges(&executed, &map.functions, profile_count)
+                executable_index.ranges(&profiles, &map.functions)
             }
             TestOutcome::Skipped { reason } => Err(anyhow::anyhow!("{reason}")),
         };
