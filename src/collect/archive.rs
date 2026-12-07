@@ -32,6 +32,7 @@ struct Receipt {
     version: u32,
     revision: String,
     fingerprint: String,
+    build_targets: Vec<String>,
     nextest: String,
     archive_sha256: String,
     git_root: PathBuf,
@@ -153,7 +154,7 @@ pub(crate) fn prepare(
         .prefix("archive-output-")
         .tempdir_in(parent)?;
     let artifact = staged.path().join("tests.tar.zst");
-    let flags = InstrumentFlags::new(mode);
+    let flags = InstrumentFlags::new(mode, &project.workspace_root, args)?;
     mode.verify(
         &project.workspace_root,
         state.path(),
@@ -181,9 +182,10 @@ pub(crate) fn prepare(
         "source revision changed while preparing the archive"
     );
     let record = Receipt {
-        version: 1,
+        version: 2,
         revision,
-        fingerprint: fingerprint::compute(&project, mode)?.hex,
+        fingerprint: fingerprint::compute(&project, mode, args)?.hex,
+        build_targets: crate::profile::cli_targets(args),
         nextest,
         archive_sha256: sha256(&artifact)?,
         git_root: canonicalize_no_verbatim(
@@ -223,14 +225,23 @@ impl ExtractedArchive {
         let receipt_bytes = fs::read(receipt_path(&path))?;
         let identity = format!("{:x}", Sha256::digest(&receipt_bytes));
         let receipt: Receipt = serde_json::from_slice(&receipt_bytes)?;
-        ensure!(receipt.version == 1, "unsupported archive receipt version");
+        ensure!(receipt.version == 2, "unsupported archive receipt version");
         super::validate_coverage_workspace_root(receipt.coverage_workspace_root.as_deref())?;
         ensure!(
             clean_revision(project)? == receipt.revision,
             "archive was built from a different Git revision"
         );
         ensure!(
-            fingerprint::compute(project, mode)?.hex == receipt.fingerprint,
+            fingerprint::compute(
+                project,
+                mode,
+                &receipt
+                    .build_targets
+                    .iter()
+                    .map(|target| format!("--target={target}"))
+                    .collect::<Vec<_>>()
+            )?
+            .hex == receipt.fingerprint,
             "archive instrumentation environment differs from the current checkout"
         );
         ensure!(
@@ -273,6 +284,14 @@ impl ExtractedArchive {
             directory,
             metadata,
         })
+    }
+
+    pub(super) fn target_args(&self) -> Vec<String> {
+        self.receipt
+            .build_targets
+            .iter()
+            .map(|target| format!("--target={target}"))
+            .collect()
     }
 
     pub(super) fn identity(&self) -> &str {

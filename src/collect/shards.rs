@@ -148,14 +148,15 @@ pub(crate) fn merge(options: MergeOptions<'_>, nextest_args: &[String]) -> Resul
     let root = &project.workspace_root;
     let state = StateDir::new(root, options.state_dir);
     let revision = git_head_sha(root)?;
-    let fingerprint = fingerprint::compute(&project, options.mode)?;
     let archive = ExtractedArchive::open(
         options.archive,
         &project,
         options.mode,
         &state.path().join("build"),
     )?;
-    let flags = InstrumentFlags::new(options.mode);
+    let target_args = archive.target_args();
+    let fingerprint = fingerprint::compute(&project, options.mode, &target_args)?;
+    let flags = InstrumentFlags::new(options.mode, root, &target_args)?;
     let build = NextestBuild::Archive {
         flags: &flags,
         archive: &archive,

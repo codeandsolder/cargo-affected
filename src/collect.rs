@@ -282,7 +282,9 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         })
         .collect();
 
-    let rustflags = InstrumentFlags::new(mode);
+    let archive_target_args = archive.as_ref().map(archive::ExtractedArchive::target_args);
+    let target_args = archive_target_args.as_deref().unwrap_or(nextest_args);
+    let rustflags = InstrumentFlags::new(mode, project_root, target_args)?;
     if archive.is_none() {
         mode.verify(
             project_root,
@@ -343,7 +345,7 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
             coverage_workspace_root,
         )?;
     }
-    let fingerprint = fingerprint::compute(&project, mode)?;
+    let fingerprint = fingerprint::compute(&project, mode, target_args)?;
     let env_fingerprint = &fingerprint.hex;
 
     // Open the DB once and thread it through. Eager open lets a busy/locked
@@ -1255,7 +1257,7 @@ fn plan_diff_collect(
     if reach.reachable.is_empty() {
         bail!(
             "no reachable collect_sha for the current environment (every \
-             stored sha is missing from the repository); \
+             stored sha is missing from the repo); \
              run `cargo affected collect` to re-anchor"
         );
     }
