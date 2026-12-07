@@ -248,46 +248,64 @@ impl<'a> ExecutableIndex<'a> {
         Ok(Self { maps, by_name })
     }
 
-    /// Shared library names alone are not evidence of an executable launch.
-    /// Always union matching ranges, but attach executable sentinels only
-    /// when there is evidence for that executable, or attribution is ambiguous.
-    /// A single raw profile containing a harness-exclusive name is evidence
-    /// of the harness itself; several raw profiles may include a child that
-    /// was killed before reaching its own main, so retain ambiguous owners.
+    /// Infer candidate owners separately for each raw profile. Known symbols
+    /// constrain its owner; shared names alone cannot prove a sibling ran.
+    /// If evidence is ambiguous or inconsistent (e.g. concatenated modules),
+    /// retain all matching owners rather than lose coverage.
     pub(crate) fn ranges(
         &self,
-        executed: &[&str],
+        profiles: &[Vec<impl AsRef<str>>],
         test_map: &FunctionMap,
-        profile_count: usize,
     ) -> Result<BTreeSet<HitRange>> {
-        let mut ranges = matching_ranges(executed, test_map);
-        let mut matched = BTreeSet::new();
-        let mut launched = BTreeSet::new();
-        let mut harness_evidence = false;
-        for name in executed {
-            let harness = test_map.get(*name);
-            let Some(owners) = self.by_name.get(*name) else {
-                harness_evidence |= harness.is_some();
-                continue;
-            };
-            for &(id, source_ranges) in owners {
-                ranges.extend(source_ranges.iter().cloned());
-                matched.insert(id);
-                if harness.is_none_or(|h| h.as_slice() != source_ranges) {
-                    launched.insert(id);
+        if self.maps.is_empty() {
+            let executed: Vec<_> = profiles.iter().flatten().map(AsRef::as_ref).collect();
+            return hit_ranges(&executed, test_map);
+        }
+        let mut ranges = BTreeSet::new();
+        for profile in profiles {
+            // None denotes the harness; Some(id) denotes an executable.
+            let mut possible: Option<BTreeSet<Option<usize>>> = None;
+            let mut matched = BTreeSet::new();
+            for name in profile {
+                let name = name.as_ref();
+                let mut owners = BTreeSet::new();
+                if test_map.contains_key(name) {
+                    owners.insert(None);
+                }
+                if let Some(executables) = self.by_name.get(name) {
+                    owners.extend(executables.iter().map(|(id, _)| Some(*id)));
+                }
+                if owners.is_empty() {
+                    continue;
+                }
+                matched.extend(owners.iter().copied());
+                match &mut possible {
+                    Some(current) => current.retain(|owner| owners.contains(owner)),
+                    None => possible = Some(owners),
                 }
             }
-        }
-        if profile_count > 1 || !harness_evidence {
-            // A child may run only shared functions (e.g. killed during
-            // initialization), and exec replacement may lack a harness profile.
-            launched.extend(matched);
-        }
-        for id in launched {
-            ranges.extend(self.maps[id].sentinels.iter().cloned());
+            let owners = possible.filter(|set| !set.is_empty()).unwrap_or(matched);
+            for name in profile {
+                let name = name.as_ref();
+                if owners.contains(&None) {
+                    if let Some(source) = test_map.get(name) {
+                        ranges.extend(source.iter().cloned());
+                    }
+                }
+                if let Some(executables) = self.by_name.get(name) {
+                    for &(id, source) in executables {
+                        if owners.contains(&Some(id)) {
+                            ranges.extend(source.iter().cloned());
+                        }
+                    }
+                }
+            }
+            for id in owners.into_iter().flatten() {
+                ranges.extend(self.maps[id].sentinels.iter().cloned());
+            }
         }
         if ranges.is_empty() {
-            return hit_ranges(executed, test_map);
+            bail!("executed functions and coverage maps don't describe the same binary");
         }
         Ok(ranges)
     }
@@ -697,7 +715,7 @@ mod tests {
             make_map("second", "shared")?,
             make_map("third", "unrelated")?,
         ];
-        let result = ExecutableIndex::new(&maps)?.ranges(&["shared"], &FunctionMap::new(), 1)?;
+        let result = ExecutableIndex::new(&maps)?.ranges(&[vec!["shared"]], &FunctionMap::new())?;
         assert_eq!(result.len(), 4);
         assert!(result
             .iter()
@@ -743,12 +761,14 @@ mod tests {
         .into_iter()
         .collect();
         let index = ExecutableIndex::new(&maps)?;
-        let direct = index.ranges(&["shared", "caller"], &harness, 1)?;
+        let direct = index.ranges(&[vec!["shared", "caller"]], &harness)?;
         assert_eq!(direct, [shared.clone(), own].into_iter().collect());
         assert!(index
-            .ranges(&["shared", "caller"], &harness, 2)?
+            .ranges(&[vec!["shared", "caller"], vec!["shared"]], &harness)?
             .contains(&sentinel));
-        assert!(index.ranges(&["shared"], &harness, 1)?.contains(&sentinel));
+        assert!(index
+            .ranges(&[vec!["shared"]], &harness)?
+            .contains(&sentinel));
         Ok(())
     }
 

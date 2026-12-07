@@ -93,13 +93,8 @@ pub(crate) struct TestResult {
 /// empty-`mappings` guard in `collect`.
 #[derive(Serialize, Deserialize)]
 pub(crate) enum TestOutcome {
-    Collected {
-        functions: Vec<String>,
-        profile_count: usize,
-    },
-    Skipped {
-        reason: String,
-    },
+    Collected { profiles: Vec<Vec<String>> },
+    Skipped { reason: String },
 }
 
 /// Entry point. `args` is everything after `runner-shim` on argv:
@@ -154,11 +149,7 @@ pub(crate) fn run(args: &[String], mode: crate::profile::ProfileMode) -> ! {
     write_result(&env.results_dir, &result);
     let aggregate_dir = crate::aggregate::directory(&env.results_dir);
     if aggregate_dir.is_dir() && matches!(result.outcome, TestOutcome::Collected { .. }) {
-        if let Err(error) = crate::aggregate::add(
-            &aggregate_dir,
-            &env.llvm_profdata,
-            &dir.join("coverage.proftext"),
-        ) {
+        if let Err(error) = aggregate_profile(&dir, &aggregate_dir, &env.llvm_profdata) {
             result.aggregate_error = Some(format!("{error:#}"));
             write_result(&env.results_dir, &result);
         }
@@ -166,6 +157,17 @@ pub(crate) fn run(args: &[String], mode: crate::profile::ProfileMode) -> ! {
     let _ = std::fs::remove_dir_all(&dir);
 
     std::process::exit(code);
+}
+
+/// Publish one aggregate input per test, preserving the original raw counters.
+fn aggregate_profile(dir: &Path, aggregate_dir: &Path, tool: &Path) -> anyhow::Result<()> {
+    let raws = list_profraw_files(dir)?;
+    if raws.len() == 1 {
+        return crate::aggregate::add(aggregate_dir, tool, &dir.join("coverage-0.proftext"));
+    }
+    let combined = dir.join("coverage.profdata");
+    crate::aggregate::merge(tool, &raws, &combined)?;
+    crate::aggregate::add(aggregate_dir, tool, &combined)
 }
 
 /// Spawn the test binary, inheriting our stdio, and return its exit code.
@@ -225,8 +227,9 @@ impl CoverageEnv {
     }
 }
 
-/// Merge the profraws in `dir` and return their executed function names and
-/// raw-profile count, or a `Skipped` reason.
+/// Extract executed names separately from each raw profile in `dir`.
+/// Keeping profile boundaries prevents sibling executables from acquiring
+/// dependencies solely through their shared library symbols.
 ///
 /// `--sparse` drops all-zero records, so the merged profile is already close
 /// to the set of functions the test reached; the counter values decide the
@@ -251,51 +254,35 @@ fn extract(dir: &Path, binary_id: &str, binary: &Path, env: &CoverageEnv) -> Tes
         return TestOutcome::Skipped { reason };
     }
 
-    let proftext_path = dir.join("coverage.proftext");
-    let mut merge_cmd = Command::new(&env.llvm_profdata);
-    merge_cmd.arg("merge").arg("--sparse").arg("--text");
-    for f in &profraw_files {
-        merge_cmd.arg(f);
-    }
-    merge_cmd.arg("-o").arg(&proftext_path);
-    let merge_output = match merge_cmd.output() {
-        Ok(output) => output,
-        Err(e) => {
-            return TestOutcome::Skipped {
-                reason: format!("llvm-profdata merge failed to run: {e}"),
+    let mut profiles = Vec::with_capacity(profraw_files.len());
+    for (index, raw) in profraw_files.iter().enumerate() {
+        let path = dir.join(format!("coverage-{index}.proftext"));
+        let result = (|| -> Result<Vec<String>, String> {
+            let output = Command::new(&env.llvm_profdata)
+                .args(["merge", "--sparse", "--text", "--failure-mode=any"])
+                .arg(raw)
+                .arg("-o")
+                .arg(&path)
+                .output()
+                .map_err(|e| format!("llvm-profdata merge failed to run: {e}"))?;
+            if !output.status.success() {
+                return Err(format!(
+                    "llvm-profdata merge failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
             }
+            let text =
+                std::fs::read_to_string(&path).map_err(|e| format!("reading profile: {e}"))?;
+            coverage::executed_functions(&text)
+                .map(|names| names.into_iter().map(str::to_owned).collect())
+                .map_err(|e| format!("parse error: {e:#}"))
+        })();
+        match result {
+            Ok(names) => profiles.push(names),
+            Err(reason) => return TestOutcome::Skipped { reason },
         }
-    };
-    if !merge_output.status.success() {
-        return TestOutcome::Skipped {
-            reason: format!(
-                "llvm-profdata merge failed: {}",
-                String::from_utf8_lossy(&merge_output.stderr).trim()
-            ),
-        };
     }
-
-    let proftext = match std::fs::read_to_string(&proftext_path) {
-        Ok(text) => text,
-        Err(e) => {
-            return TestOutcome::Skipped {
-                reason: format!("reading merged profile: {e}"),
-            }
-        }
-    };
-    let executed = match coverage::executed_functions(&proftext) {
-        Ok(executed) => executed,
-        Err(e) => {
-            return TestOutcome::Skipped {
-                reason: format!("parse error: {e:#}"),
-            }
-        }
-    };
-
-    TestOutcome::Collected {
-        functions: executed.into_iter().map(str::to_owned).collect(),
-        profile_count: profraw_files.len(),
-    }
+    TestOutcome::Collected { profiles }
 }
 
 /// Read the binary stamp `collect` wrote for `binary`, and check it describes
@@ -555,8 +542,7 @@ mod tests {
                 binary_id: "my-crate::tests".into(),
                 test_name: "math::adds".into(),
                 outcome: TestOutcome::Collected {
-                    functions: vec!["adds".into()],
-                    profile_count: 2,
+                    profiles: vec![vec!["adds".into()], vec!["child".into()]],
                 },
                 aggregate_error: Some("optional aggregate failed".into()),
             },
@@ -574,12 +560,8 @@ mod tests {
             Some("optional aggregate failed")
         );
         match parsed.outcome {
-            TestOutcome::Collected {
-                functions,
-                profile_count,
-            } => {
-                assert_eq!(functions, ["adds"]);
-                assert_eq!(profile_count, 2);
+            TestOutcome::Collected { profiles } => {
+                assert_eq!(profiles, [vec!["adds"], vec!["child"]]);
             }
             TestOutcome::Skipped { .. } => panic!("expected Collected"),
         }
