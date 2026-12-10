@@ -74,12 +74,10 @@ fn builds_binary_ids(dir: &Path) -> Vec<String> {
     let mut stmt = conn
         .prepare("SELECT DISTINCT binary_id FROM test_regions WHERE test_name = 'builds'")
         .unwrap();
-    let ids = stmt
-        .query_map([], |r| r.get(0))
+    stmt.query_map([], |r| r.get(0))
         .unwrap()
         .map(|r| r.unwrap())
-        .collect();
-    ids
+        .collect()
 }
 
 #[test]

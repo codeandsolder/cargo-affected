@@ -374,15 +374,12 @@ fn compile_time_sensitive(project: &ProjectRoot, path: &Path, revision: &str) ->
                 .into_iter()
                 .flatten()
                 .any(|k| k.as_str() == Some("proc-macro"))
-        }) {
-            if let Some(parent) = package["manifest_path"]
-                .as_str()
-                .and_then(|p| Path::new(p).parent())
-            {
-                if current.starts_with(parent) {
-                    return Ok(true);
-                }
-            }
+        }) && let Some(parent) = package["manifest_path"]
+            .as_str()
+            .and_then(|p| Path::new(p).parent())
+            && current.starts_with(parent)
+        {
+            return Ok(true);
         }
     }
     fn contains_macro(text: &str) -> bool {

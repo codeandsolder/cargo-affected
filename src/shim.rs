@@ -146,11 +146,12 @@ pub(crate) fn run(args: &[String], mode: crate::profile::ProfileMode) -> ! {
     // compactor is killed by a timeout, its valid per-test map survives.
     write_result(&env.results_dir, &result);
     let aggregate_dir = crate::aggregate::directory(&env.results_dir);
-    if aggregate_dir.is_dir() && matches!(result.outcome, TestOutcome::Collected { .. }) {
-        if let Err(error) = aggregate_profile(&dir, &aggregate_dir, &env.llvm_profdata) {
-            result.aggregate_error = Some(format!("{error:#}"));
-            write_result(&env.results_dir, &result);
-        }
+    if aggregate_dir.is_dir()
+        && matches!(result.outcome, TestOutcome::Collected { .. })
+        && let Err(error) = aggregate_profile(&dir, &aggregate_dir, &env.llvm_profdata)
+    {
+        result.aggregate_error = Some(format!("{error:#}"));
+        write_result(&env.results_dir, &result);
     }
     let _ = std::fs::remove_dir_all(&dir);
 

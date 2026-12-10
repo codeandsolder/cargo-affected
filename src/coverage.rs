@@ -287,10 +287,10 @@ impl<'a> ExecutableIndex<'a> {
             let owners = possible.filter(|set| !set.is_empty()).unwrap_or(matched);
             for name in profile {
                 let name = name.as_ref();
-                if owners.contains(&None) {
-                    if let Some(source) = test_map.get(name) {
-                        ranges.extend(source.iter().cloned());
-                    }
+                if owners.contains(&None)
+                    && let Some(source) = test_map.get(name)
+                {
+                    ranges.extend(source.iter().cloned());
                 }
                 if let Some(executables) = self.by_name.get(name) {
                     for &(id, source) in executables {

@@ -300,17 +300,17 @@ fn reject_included_build_settings(project_root: &Path, guard: &IncludeGuard<'_>)
             let doc: toml_edit::DocumentMut = text
                 .parse()
                 .with_context(|| format!("failed to parse {}", path.display()))?;
-            if path != config_path {
-                if let Some(key) = build_setting_key(&doc, guard) {
-                    bail!(
-                        "{} sets `{key}` and reaches cargo through `include` in {}; \
-                         collect can't resolve rustflags from included config files, so it \
-                         would build with different flags than cargo. Move the setting into {}",
-                        path.display(),
-                        config_path.display(),
-                        config_path.display(),
-                    );
-                }
+            if path != config_path
+                && let Some(key) = build_setting_key(&doc, guard)
+            {
+                bail!(
+                    "{} sets `{key}` and reaches cargo through `include` in {}; \
+                     collect can't resolve rustflags from included config files, so it \
+                     would build with different flags than cargo. Move the setting into {}",
+                    path.display(),
+                    config_path.display(),
+                    config_path.display(),
+                );
             }
             let dir = path.parent().unwrap_or(Path::new("."));
             stack.extend(config_includes(&doc).into_iter().map(|p| dir.join(p)));
@@ -380,10 +380,10 @@ pub(crate) fn cli_targets(nextest_args: &[String]) -> Vec<String> {
     while let Some(arg) = iter.next() {
         if let Some(value) = arg.strip_prefix("--target=") {
             out.push(value.to_string());
-        } else if arg == "--target" {
-            if let Some(value) = iter.next() {
-                out.push(value.clone());
-            }
+        } else if arg == "--target"
+            && let Some(value) = iter.next()
+        {
+            out.push(value.clone());
         }
     }
     out

@@ -116,10 +116,10 @@ impl ArchiveBuild {
 
 impl Drop for ArchiveBuild {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.0) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("warning: removing {}: {error}", self.0.display());
-            }
+        if let Err(error) = fs::remove_dir_all(&self.0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("warning: removing {}: {error}", self.0.display());
         }
     }
 }

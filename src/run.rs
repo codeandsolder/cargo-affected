@@ -104,15 +104,15 @@ pub(crate) fn run(options: RunOptions<'_>, nextest_args: &[String]) -> Result<i3
 
     // Stranded shas are worth saying whether or not any sha survived, so it
     // goes here rather than inside the two arms that could emit it.
-    if let Some(reach) = state.reachability() {
-        if !reach.missing.is_empty() {
-            let fate = if state.strands_missing_sha_tests() {
-                "will rerun as 'stranded'"
-            } else {
-                "will rerun as part of the full suite"
-            };
-            eprintln!("{}", selection::missing_shas_notice(&reach.missing, fate));
-        }
+    if let Some(reach) = state.reachability()
+        && !reach.missing.is_empty()
+    {
+        let fate = if state.strands_missing_sha_tests() {
+            "will rerun as 'stranded'"
+        } else {
+            "will rerun as part of the full suite"
+        };
+        eprintln!("{}", selection::missing_shas_notice(&reach.missing, fate));
     }
 
     let reach = match state {
