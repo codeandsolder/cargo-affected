@@ -34,7 +34,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::collect::{nextest_list, Listing};
+use crate::collect::{Listing, nextest_list};
 use crate::config;
 use crate::db::{Db, StoredFingerprintRow};
 use crate::fingerprint::Fingerprint;

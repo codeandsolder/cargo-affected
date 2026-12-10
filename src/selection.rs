@@ -26,10 +26,10 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::collect::{plural_s, Listing};
+use crate::collect::{Listing, plural_s};
 use crate::db::{Db, HitKind, HitReason, TestId};
 use crate::project::{
-    git_added_files_since, git_changed_line_ranges, relation_to_head, LineRange, ShaRelation,
+    LineRange, ShaRelation, git_added_files_since, git_changed_line_ranges, relation_to_head,
 };
 
 /// Result of the selection computation.
@@ -190,11 +190,7 @@ fn strongest(a: HitKind, b: HitKind) -> HitKind {
             HitKind::CrateRootSentinel => 0,
         }
     }
-    if rank(a) >= rank(b) {
-        a
-    } else {
-        b
-    }
+    if rank(a) >= rank(b) { a } else { b }
 }
 
 /// Per-sha changed-line ranges: outer key is the `collect_sha` the rows are
@@ -861,8 +857,10 @@ mod tests {
     #[test]
     fn filter_excluded_notice_agrees_in_number() {
         assert!(filter_excluded_notice(1, "excludes").contains("excludes the 1 test this change"));
-        assert!(filter_excluded_notice(2, "would exclude")
-            .contains("would exclude the 2 tests this change"));
+        assert!(
+            filter_excluded_notice(2, "would exclude")
+                .contains("would exclude the 2 tests this change")
+        );
     }
 
     #[test]

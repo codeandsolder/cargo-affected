@@ -64,7 +64,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
 use serde::{Deserialize, Serialize};
 
@@ -717,9 +717,11 @@ mod tests {
         ];
         let result = ExecutableIndex::new(&maps)?.ranges(&[vec!["shared"]], &FunctionMap::new())?;
         assert_eq!(result.len(), 4);
-        assert!(result
-            .iter()
-            .all(|range| !range.file.as_str().contains("third")));
+        assert!(
+            result
+                .iter()
+                .all(|range| !range.file.as_str().contains("third"))
+        );
         std::fs::write(&maps[2].path, "different build")?;
         let Err(error) = ExecutableIndex::new(&maps) else {
             panic!("stale executable accepted");
@@ -763,12 +765,16 @@ mod tests {
         let index = ExecutableIndex::new(&maps)?;
         let direct = index.ranges(&[vec!["shared", "caller"]], &harness)?;
         assert_eq!(direct, [shared.clone(), own].into_iter().collect());
-        assert!(index
-            .ranges(&[vec!["shared", "caller"], vec!["shared"]], &harness)?
-            .contains(&sentinel));
-        assert!(index
-            .ranges(&[vec!["shared"]], &harness)?
-            .contains(&sentinel));
+        assert!(
+            index
+                .ranges(&[vec!["shared", "caller"], vec!["shared"]], &harness)?
+                .contains(&sentinel)
+        );
+        assert!(
+            index
+                .ranges(&[vec!["shared"]], &harness)?
+                .contains(&sentinel)
+        );
         Ok(())
     }
 
@@ -893,13 +899,15 @@ mod git_root_path_tests {
             ),
             Some(Utf8PathBuf::from("shared/logic.rs"))
         );
-        assert!(to_git_relative(
-            &workspace.join("../../outside.rs"),
-            &workspace,
-            root,
-            Path::new("member")
-        )
-        .is_none());
+        assert!(
+            to_git_relative(
+                &workspace.join("../../outside.rs"),
+                &workspace,
+                root,
+                Path::new("member")
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -931,12 +939,14 @@ mod git_root_path_tests {
             shared.as_ref().map(|p| p.as_str()),
             Some("shared/generated.rs")
         );
-        assert!(to_git_relative(
-            &git_root.parent().unwrap().join("out-of-repo.rs"),
-            &cargo_workspace,
-            git_root,
-            git_prefix,
-        )
-        .is_none());
+        assert!(
+            to_git_relative(
+                &git_root.parent().unwrap().join("out-of-repo.rs"),
+                &cargo_workspace,
+                git_root,
+                git_prefix,
+            )
+            .is_none()
+        );
     }
 }

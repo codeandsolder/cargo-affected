@@ -14,7 +14,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::collect::{args_for_listing, plural_s, require_nextest};
-use crate::db::{warn_untracked_rs_files, Db, StateDir};
+use crate::db::{Db, StateDir, warn_untracked_rs_files};
 use crate::fingerprint;
 use crate::plan::{self, Assessment, CacheMiss, CacheState, SelectionReport};
 use crate::project::{find_project_root, git_changed_files};

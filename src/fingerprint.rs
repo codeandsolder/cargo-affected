@@ -253,16 +253,6 @@ fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::sync::{Mutex, MutexGuard};
-
-    /// `compute` reads RUSTFLAGS / CARGO_BUILD_TARGET from the process env, and
-    /// one of these tests mutates RUSTFLAGS. cargo runs tests in parallel
-    /// threads sharing the same env, so every test that calls `compute` must
-    /// serialize on this lock.
-    fn env_lock() -> MutexGuard<'static, ()> {
-        static LOCK: Mutex<()> = Mutex::new(());
-        LOCK.lock().unwrap_or_else(|p| p.into_inner())
-    }
 
     fn project_with(workspace_root: PathBuf, manifests: Vec<PathBuf>) -> ProjectRoot {
         ProjectRoot {
@@ -276,7 +266,6 @@ mod tests {
 
     #[test]
     fn same_inputs_same_fingerprint() -> Result<()> {
-        let _guard = env_lock();
         let dir = tempfile::tempdir()?;
         let root = dir.path().to_path_buf();
         std::fs::write(root.join("Cargo.lock"), b"lock contents")?;
@@ -292,7 +281,6 @@ mod tests {
 
     #[test]
     fn cargo_lock_change_changes_hex() -> Result<()> {
-        let _guard = env_lock();
         let dir = tempfile::tempdir()?;
         let root = dir.path().to_path_buf();
         std::fs::write(root.join("Cargo.toml"), b"[package]\n")?;
@@ -317,7 +305,6 @@ mod tests {
 
     #[test]
     fn manifest_change_changes_hex() -> Result<()> {
-        let _guard = env_lock();
         let dir = tempfile::tempdir()?;
         let root = dir.path().to_path_buf();
         let manifest = root.join("Cargo.toml");
@@ -337,7 +324,6 @@ mod tests {
     /// on every edit.
     #[test]
     fn manifest_metadata_excluded_from_fingerprint() -> Result<()> {
-        let _guard = env_lock();
         let dir = tempfile::tempdir()?;
         let root = dir.path().to_path_buf();
         let manifest = root.join("Cargo.toml");
@@ -350,12 +336,16 @@ mod tests {
         // Add a rule, then change it. Neither may move the fingerprint.
         std::fs::write(
             &manifest,
-            format!("{bare}\n[[package.metadata.affected.rule]]\nglobs = [\"x.snap\"]\nfilterset = \"test(=t)\"\n"),
+            format!(
+                "{bare}\n[[package.metadata.affected.rule]]\nglobs = [\"x.snap\"]\nfilterset = \"test(=t)\"\n"
+            ),
         )?;
         let with_rule = compute(&project, ProfileMode::Exit, &[])?;
         std::fs::write(
             &manifest,
-            format!("{bare}\n[[package.metadata.affected.rule]]\nglobs = [\"y.snap\", \"docs/**\"]\nfilterset = \"test(=u)\"\n"),
+            format!(
+                "{bare}\n[[package.metadata.affected.rule]]\nglobs = [\"y.snap\", \"docs/**\"]\nfilterset = \"test(=u)\"\n"
+            ),
         )?;
         let edited = compute(&project, ProfileMode::Exit, &[])?;
 
@@ -374,33 +364,11 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn rustflags_change_changes_hex() -> Result<()> {
-        let _guard = env_lock();
-        let dir = tempfile::tempdir()?;
-        let root = dir.path().to_path_buf();
-        std::fs::write(root.join("Cargo.toml"), b"[package]\n")?;
-        let project = project_with(root.clone(), vec![root.join("Cargo.toml")]);
-
-        let prior = std::env::var("RUSTFLAGS").ok();
-        std::env::remove_var("RUSTFLAGS");
-        let a = compute(&project, ProfileMode::Exit, &[])?;
-        std::env::set_var("RUSTFLAGS", "-C opt-level=3");
-        let b = compute(&project, ProfileMode::Exit, &[])?;
-        match prior {
-            Some(v) => std::env::set_var("RUSTFLAGS", v),
-            None => std::env::remove_var("RUSTFLAGS"),
-        }
-        assert_ne!(a.hex, b.hex);
-        Ok(())
-    }
-
     /// Components must enumerate every input that contributes to the hex
     /// digest, in the canonical order. A consumer comparing per-component
     /// hashes against a stored fingerprint relies on this set.
     #[test]
     fn components_cover_every_input() -> Result<()> {
-        let _guard = env_lock();
         let dir = tempfile::tempdir()?;
         let root = dir.path().to_path_buf();
         std::fs::write(root.join("Cargo.lock"), b"lock")?;

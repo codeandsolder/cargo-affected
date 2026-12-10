@@ -8,16 +8,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    archive::{sha256, ExtractedArchive},
-    args_for_listing, find_llvm_tool, nextest_list, NextestBuild,
+    NextestBuild,
+    archive::{ExtractedArchive, sha256},
+    args_for_listing, find_llvm_tool, nextest_list,
 };
 use crate::{
     coverage::HitRange,
-    db::{Db, StateDir, TestId, FINGERPRINT_KEEP},
+    db::{Db, FINGERPRINT_KEEP, StateDir, TestId},
     fingerprint,
     profile::{InstrumentFlags, ProfileMode},
     project::{find_project_root, git_head_sha, git_working_tree_dirty},

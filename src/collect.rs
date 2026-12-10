@@ -62,16 +62,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::coverage::{self, HitRange};
-use crate::db::{Db, StateDir, TestId, FINGERPRINT_KEEP};
+use crate::db::{Db, FINGERPRINT_KEEP, StateDir, TestId};
 use crate::fingerprint::{self, Fingerprint};
 use crate::plan::{self, CacheMiss, CacheState, PlanInputs, SelectionReport};
 use crate::profile::{InstrumentFlags, ProfileMode};
 use crate::project::{
-    canonicalize_no_verbatim, find_project_root, git_changed_files, git_head_sha,
-    git_working_tree_dirty, ProjectRoot,
+    ProjectRoot, canonicalize_no_verbatim, find_project_root, git_changed_files, git_head_sha,
+    git_working_tree_dirty,
 };
 use crate::report;
 use crate::selection;
@@ -462,8 +462,8 @@ pub(crate) fn collect(options: CollectOptions<'_>, nextest_args: &[String]) -> R
         .map(|plan| write_nextest_config(project_root, &state, &plan.filter_expr()))
         .transpose()?;
     let run_nextest = |args: &[String]| -> Result<i32> {
-        let mut cmd = Command::new("cargo");
-        cmd.arg("nextest").arg("run");
+        let mut cmd = nextest_command();
+        cmd.arg("run");
         build.configure(&mut cmd, project_root)?;
         cmd.arg("--config")
             .arg(&runner_config)
@@ -889,11 +889,7 @@ fn binaries_phrase(n: usize) -> String {
 /// nouns that pluralize by suffix; anything splitting mid-word (binary,
 /// binaries) needs its own phrase function.
 pub(crate) fn plural_s(n: usize) -> &'static str {
-    if n == 1 {
-        ""
-    } else {
-        "s"
-    }
+    if n == 1 { "" } else { "s" }
 }
 
 /// The binaries whose tests this run will execute, and so the ones needing a
@@ -1448,7 +1444,7 @@ pub(crate) fn write_nextest_config(
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
-            return Err(e).with_context(|| format!("failed to read {}", project_config.display()))
+            return Err(e).with_context(|| format!("failed to read {}", project_config.display()));
         }
     };
     let mut doc: toml_edit::DocumentMut = existing
@@ -1890,9 +1886,8 @@ pub(crate) fn nextest_list(
     list_args: &[String],
     filter_expr: Option<&str>,
 ) -> Result<Listing> {
-    let mut cmd = Command::new("cargo");
-    cmd.arg("nextest")
-        .arg("list")
+    let mut cmd = nextest_command();
+    cmd.arg("list")
         .arg("--message-format")
         .arg("json")
         .stdout(Stdio::piped())
@@ -1967,12 +1962,24 @@ pub(crate) fn nextest_list(
     })
 }
 
+/// Construct an inner Nextest invocation without inheriting the outer test's
+/// identity. Nextest supplies new values only for real test runs, not discovery
+/// probes. Mutating the parent process environment is unnecessary and unsound
+/// in a multithreaded process.
+pub(crate) fn nextest_command() -> Command {
+    let mut command = Command::new("cargo");
+    command
+        .arg("nextest")
+        .env_remove("NEXTEST_BINARY_ID")
+        .env_remove("NEXTEST_TEST_NAME");
+    command
+}
+
 /// Ensure `cargo nextest` is available and recent enough that it sets
 /// `NEXTEST_BINARY_ID` per test invocation (the runner shim relies on it
 /// to attribute coverage). Fails with an install hint otherwise.
 pub(crate) fn require_nextest(project_root: &Path) -> Result<()> {
-    let output = Command::new("cargo")
-        .arg("nextest")
+    let output = nextest_command()
         .arg("--version")
         .current_dir(project_root)
         .stderr(std::process::Stdio::null())
@@ -2606,12 +2613,14 @@ mod tests {
         let config =
             write_nextest_config(dir.path(), &StateDir::new(dir.path(), None), "test(=solo)")
                 .unwrap();
-        assert!(config
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .contains(&std::process::id().to_string()));
+        assert!(
+            config
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains(&std::process::id().to_string())
+        );
         let doc: toml_edit::DocumentMut =
             std::fs::read_to_string(&config).unwrap().parse().unwrap();
         assert_eq!(

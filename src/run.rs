@@ -23,14 +23,14 @@
 //! failures.
 
 use std::path::Path;
-use std::process::Command;
 
 use anyhow::{Context, Result};
 
 use crate::collect::{
-    args_for_listing, nextest_filter_expr, plural_s, require_nextest, write_nextest_config,
+    args_for_listing, nextest_command, nextest_filter_expr, plural_s, require_nextest,
+    write_nextest_config,
 };
-use crate::db::{warn_untracked_rs_files, Db, StateDir, TestId};
+use crate::db::{Db, StateDir, TestId, warn_untracked_rs_files};
 use crate::fingerprint;
 use crate::plan::{self, Assessment, CacheMiss, CacheState, SelectionReport};
 use crate::project::{find_project_root, git_changed_files};
@@ -316,8 +316,8 @@ fn run_tests(
     tests: Option<&[TestId]>,
     nextest_args: &[String],
 ) -> Result<i32> {
-    let mut cmd = Command::new("cargo");
-    cmd.arg("nextest").arg("run");
+    let mut cmd = nextest_command();
+    cmd.arg("run");
     let filter_config = match tests {
         Some(ts) => {
             eprintln!(

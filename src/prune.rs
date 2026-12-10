@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::collect::{BinaryEntry, Listing};
 use crate::db::{Db, TestId};
-use crate::project::{canonicalize_no_verbatim, ProjectRoot};
+use crate::project::{ProjectRoot, canonicalize_no_verbatim};
 use crate::selection::Reachability;
 
 #[derive(Debug, Serialize, Deserialize)]

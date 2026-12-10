@@ -24,7 +24,7 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::collect::{args_without_filtersets, nextest_list, Listing};
+use crate::collect::{Listing, args_without_filtersets, nextest_list};
 use crate::db::TestId;
 use crate::project::ProjectRoot;
 

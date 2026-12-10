@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ProfileMode {
@@ -453,7 +453,10 @@ impl ProfileMode {
         let manifest = probe.path().join("Cargo.toml");
         let build_dir = probe.path().join("target");
         std::fs::create_dir(probe.path().join("src"))?;
-        std::fs::write(&manifest, "[package]\nname = \"affected-continuous-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[workspace]\n")?;
+        std::fs::write(
+            &manifest,
+            "[package]\nname = \"affected-continuous-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[workspace]\n",
+        )?;
         std::fs::write(
             probe.path().join("src/main.rs"),
             r#"
