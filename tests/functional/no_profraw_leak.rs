@@ -22,10 +22,10 @@ fn collect_profraws_outside_target(root: &Path) -> Vec<PathBuf> {
         if dir == target {
             continue;
         }
-        if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
-            if name == ".git" {
-                continue;
-            }
+        if let Some(name) = dir.file_name().and_then(|n| n.to_str())
+            && name == ".git"
+        {
+            continue;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;

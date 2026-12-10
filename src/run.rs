@@ -23,14 +23,14 @@
 //! failures.
 
 use std::path::Path;
-use std::process::Command;
 
 use anyhow::{Context, Result};
 
 use crate::collect::{
-    args_for_listing, nextest_filter_expr, plural_s, require_nextest, write_nextest_config,
+    args_for_listing, nextest_command, nextest_filter_expr, plural_s, require_nextest,
+    write_nextest_config,
 };
-use crate::db::{warn_untracked_rs_files, Db, StateDir, TestId};
+use crate::db::{Db, StateDir, TestId, warn_untracked_rs_files};
 use crate::fingerprint;
 use crate::plan::{self, Assessment, CacheMiss, CacheState, SelectionReport};
 use crate::project::{find_project_root, git_changed_files};
@@ -104,15 +104,15 @@ pub(crate) fn run(options: RunOptions<'_>, nextest_args: &[String]) -> Result<i3
 
     // Stranded shas are worth saying whether or not any sha survived, so it
     // goes here rather than inside the two arms that could emit it.
-    if let Some(reach) = state.reachability() {
-        if !reach.missing.is_empty() {
-            let fate = if state.strands_missing_sha_tests() {
-                "will rerun as 'stranded'"
-            } else {
-                "will rerun as part of the full suite"
-            };
-            eprintln!("{}", selection::missing_shas_notice(&reach.missing, fate));
-        }
+    if let Some(reach) = state.reachability()
+        && !reach.missing.is_empty()
+    {
+        let fate = if state.strands_missing_sha_tests() {
+            "will rerun as 'stranded'"
+        } else {
+            "will rerun as part of the full suite"
+        };
+        eprintln!("{}", selection::missing_shas_notice(&reach.missing, fate));
     }
 
     let reach = match state {
@@ -316,8 +316,8 @@ fn run_tests(
     tests: Option<&[TestId]>,
     nextest_args: &[String],
 ) -> Result<i32> {
-    let mut cmd = Command::new("cargo");
-    cmd.arg("nextest").arg("run");
+    let mut cmd = nextest_command();
+    cmd.arg("run");
     let filter_config = match tests {
         Some(ts) => {
             eprintln!(

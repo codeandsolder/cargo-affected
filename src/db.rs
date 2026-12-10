@@ -52,7 +52,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 
-use crate::coverage::{HitRange, CRATE_ROOT_SENTINEL_END};
+use crate::coverage::{CRATE_ROOT_SENTINEL_END, HitRange};
 use crate::fingerprint::FingerprintComponent;
 use crate::project::LineRange;
 
@@ -1407,13 +1407,15 @@ mod tests {
 
         assert_eq!(db.test_count(FP_B)?, 0);
         assert_eq!(db.region_count(FP_B)?, 0);
-        assert!(db
-            .tests_covering_ranges(FP_B, SHA_A, "src/lib.rs", &[hunk(1, 5)])?
-            .is_empty()); // Vec<TestHit>::is_empty()
+        assert!(
+            db.tests_covering_ranges(FP_B, SHA_A, "src/lib.rs", &[hunk(1, 5)])?
+                .is_empty()
+        ); // Vec<TestHit>::is_empty()
         assert!(!db.file_tracked(FP_B, "src/lib.rs")?);
-        assert!(db
-            .all_tests_at_shas(FP_B, &BTreeSet::from([SHA_A.to_string()]))?
-            .is_empty());
+        assert!(
+            db.all_tests_at_shas(FP_B, &BTreeSet::from([SHA_A.to_string()]))?
+                .is_empty()
+        );
         assert!(db.collect_shas(FP_B)?.is_empty());
         assert!(db.has_any_coverage()?);
         Ok(())
@@ -1464,9 +1466,10 @@ mod tests {
             ids(db.tests_covering_ranges(FP_A, SHA_A, "src/new.rs", &[hunk(1, 1)])?),
             BTreeSet::from([tid(BIN_A, "test_a")])
         );
-        assert!(db
-            .tests_covering_ranges(FP_A, SHA_A, "src/lib.rs", &[hunk(1, 5)])?
-            .is_empty());
+        assert!(
+            db.tests_covering_ranges(FP_A, SHA_A, "src/lib.rs", &[hunk(1, 5)])?
+                .is_empty()
+        );
         Ok(())
     }
 
@@ -1684,9 +1687,10 @@ mod tests {
             BTreeSet::from([tid(BIN_A, "test_a")]),
         );
         // …and gone from SHA_A: its old (1,5) row was deleted.
-        assert!(db
-            .tests_covering_ranges(FP_A, SHA_A, "src/a.rs", &[hunk(1, 5)])?
-            .is_empty());
+        assert!(
+            db.tests_covering_ranges(FP_A, SHA_A, "src/a.rs", &[hunk(1, 5)])?
+                .is_empty()
+        );
 
         // test_b/test_c untouched — still anchored at SHA_A.
         assert_eq!(
@@ -1734,9 +1738,10 @@ mod tests {
             )],
         )?;
 
-        assert!(db
-            .tests_covering_ranges(FP_A, SHA_A, "src/math.rs", &[hunk(2, 2)])?
-            .is_empty());
+        assert!(
+            db.tests_covering_ranges(FP_A, SHA_A, "src/math.rs", &[hunk(2, 2)])?
+                .is_empty()
+        );
         assert_eq!(
             ids(db.tests_covering_ranges(FP_A, SHA_A, "src/math.rs", &[hunk(6, 6)])?),
             BTreeSet::from([tid(BIN_A, "test_mul")]),
@@ -1785,9 +1790,10 @@ mod tests {
         let evicted = db.prune_missing_tests(FP_A, &present)?;
         assert_eq!(evicted, 1);
         assert_eq!(db.test_count(FP_A)?, 2);
-        assert!(db
-            .tests_covering_ranges(FP_A, SHA_A, "src/b.rs", &[hunk(1, 5)])?
-            .is_empty());
+        assert!(
+            db.tests_covering_ranges(FP_A, SHA_A, "src/b.rs", &[hunk(1, 5)])?
+                .is_empty()
+        );
         assert_eq!(
             ids(db.tests_covering_ranges(FP_A, SHA_A, "src/a.rs", &[hunk(1, 5)])?),
             BTreeSet::from([tid(BIN_A, "test_a")]),

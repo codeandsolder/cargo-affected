@@ -9,7 +9,9 @@
 //! After mutating Cargo.toml in a way that changes the fingerprint, status
 //! must report there's no usable coverage and point the user at `collect`.
 
-use crate::{cargo_affected, init_git_with_initial_commit, write_two_module_project};
+use crate::{
+    cargo_affected, cargo_affected_with_env, init_git_with_initial_commit, write_two_module_project,
+};
 
 #[test]
 fn cargo_toml_change_invalidates_fingerprint() {
@@ -18,11 +20,38 @@ fn cargo_toml_change_invalidates_fingerprint() {
     write_two_module_project(dir, "sample_fingerprint");
     init_git_with_initial_commit(dir);
 
-    let collect = cargo_affected(dir, &["affected", "collect"]);
+    let collect = cargo_affected_with_env(
+        dir,
+        &["affected", "collect"],
+        &[
+            ("NEXTEST_BINARY_ID", "outer-harness"),
+            ("NEXTEST_TEST_NAME", "outer-test"),
+        ],
+    );
     assert!(
         collect.status.success(),
         "collect failed: {}",
         String::from_utf8_lossy(&collect.stderr)
+    );
+
+    // Change the real child's build flags without mutating the test process.
+    // The fingerprint must miss and identify the changed input, before any
+    // further build is needed.
+    let flags = format!(
+        "{} --cfg edition_migration_fingerprint_probe",
+        std::env::var("RUSTFLAGS").unwrap_or_default()
+    );
+    let status = cargo_affected_with_env(dir, &["affected", "status"], &[("RUSTFLAGS", &flags)]);
+    assert!(
+        status.status.success(),
+        "status failed: {}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        stdout.contains("no coverage data for the current environment")
+            && stdout.contains("RUSTFLAGS"),
+        "expected fingerprint miss naming RUSTFLAGS, got:\n{stdout}"
     );
 
     // Mutate the package's Cargo.toml. Any tracked field works — bumping the

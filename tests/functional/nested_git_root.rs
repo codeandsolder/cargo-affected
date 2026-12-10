@@ -130,10 +130,12 @@ fn nested_git_root_selects_covered_functions_and_workspace_rules() {
         report["selection"]["changed_files"][0]["tracked_by_coverage"],
         true,
     );
-    assert!(report["selection"]["selected_tests"][0]["test_name"]
-        .as_str()
-        .unwrap()
-        .contains("forty"),);
+    assert!(
+        report["selection"]["selected_tests"][0]["test_name"]
+            .as_str()
+            .unwrap()
+            .contains("forty"),
+    );
 
     // Verify it really fails when executed, rather than merely assuming
     // the coverage-selected test can detect this particular mutation.

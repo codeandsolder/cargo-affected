@@ -12,18 +12,20 @@ use std::{
     process::{Command, Stdio},
 };
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{current_target, find_llvm_tool, require_nextest, retained_build_args};
+use super::{
+    current_target, find_llvm_tool, nextest_command, require_nextest, retained_build_args,
+};
 use crate::{
     db::StateDir,
     fingerprint,
     profile::{InstrumentFlags, ProfileMode},
     project::{
-        canonicalize_no_verbatim, find_project_root, git_head_sha, git_working_tree_dirty,
-        ProjectRoot,
+        ProjectRoot, canonicalize_no_verbatim, find_project_root, git_head_sha,
+        git_working_tree_dirty,
     },
 };
 
@@ -62,8 +64,8 @@ pub(super) fn sha256(path: &Path) -> Result<String> {
 
 fn nextest_version(project: &ProjectRoot) -> Result<String> {
     require_nextest(&project.workspace_root)?;
-    let output = Command::new("cargo")
-        .args(["nextest", "--version"])
+    let output = nextest_command()
+        .arg("--version")
         .current_dir(&project.workspace_root)
         .output()?;
     ensure!(output.status.success(), "could not query Nextest version");
@@ -114,10 +116,10 @@ impl ArchiveBuild {
 
 impl Drop for ArchiveBuild {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.0) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("warning: removing {}: {error}", self.0.display());
-            }
+        if let Err(error) = fs::remove_dir_all(&self.0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("warning: removing {}: {error}", self.0.display());
         }
     }
 }
@@ -162,9 +164,9 @@ pub(crate) fn prepare(
         &flags,
         &find_llvm_tool("llvm-profdata")?,
     )?;
-    let mut command = Command::new("cargo");
+    let mut command = nextest_command();
     command
-        .args(["nextest", "archive", "--archive-file"])
+        .args(["archive", "--archive-file"])
         .arg(&artifact)
         .current_dir(&project.workspace_root)
         .env(
@@ -256,14 +258,8 @@ impl ExtractedArchive {
         let directory = tempfile::Builder::new()
             .prefix("prebuilt-")
             .tempdir_in(destination)?;
-        let status = Command::new("cargo")
-            .args([
-                "nextest",
-                "list",
-                "--list-type",
-                "binaries-only",
-                "--archive-file",
-            ])
+        let status = nextest_command()
+            .args(["list", "--list-type", "binaries-only", "--archive-file"])
             .arg(path)
             .arg("--extract-to")
             .arg(directory.path())

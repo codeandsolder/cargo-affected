@@ -45,7 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use camino::Utf8PathBuf;
 
 /// Inclusive line range `[start, end]` of a changed hunk in some file.
@@ -316,10 +316,10 @@ impl ProjectRoot {
                 let binary_id = build_binary_id(pkg_name, target.kind, &target.name);
                 let mut sentinels = BTreeSet::new();
                 sentinels.insert(target.src_path.clone());
-                if !matches!(target.kind, TargetKind::Lib) {
-                    if let Some(lib) = lib_src.get(pkg_name) {
-                        sentinels.insert(lib.clone());
-                    }
+                if !matches!(target.kind, TargetKind::Lib)
+                    && let Some(lib) = lib_src.get(pkg_name)
+                {
+                    sentinels.insert(lib.clone());
                 }
                 if let Some(deps) = transitive_deps.get(pkg_name) {
                     for dep in deps {

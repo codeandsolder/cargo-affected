@@ -1,7 +1,7 @@
 [package]
 name = "cargo-affected"
 version = "0.4.1"
-edition = "2021"
+edition = "2024"
 rust-version = "1.94"
 description = "Run only the tests affected by git changes, using LLVM coverage."
 license = "MIT OR Apache-2.0"

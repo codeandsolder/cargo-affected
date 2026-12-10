@@ -34,7 +34,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::collect::{nextest_list, Listing};
+use crate::collect::{Listing, nextest_list};
 use crate::config;
 use crate::db::{Db, StoredFingerprintRow};
 use crate::fingerprint::Fingerprint;
@@ -227,40 +227,38 @@ pub(crate) fn plan(inputs: PlanInputs<'_>, prune_targets: bool) -> Result<Plan> 
         flags: None,
         directory: None,
     };
-    if prune_targets {
-        if let Some(targets) = crate::prune::select(
+    if prune_targets
+        && let Some(targets) = crate::prune::select(
             inputs.project,
             inputs.db,
             inputs.fingerprint_hex,
             inputs.reach,
             inputs.changed_files,
             inputs.build_args,
-        )? {
-            let args = crate::collect::narrow_target_args(inputs.build_args, &targets.selectors);
-            let listing = if targets.selected.is_empty() {
-                Listing {
-                    tests: Vec::new(),
-                    excluded: BTreeSet::new(),
-                    binaries: Vec::new(),
-                    build_meta: serde_json::Value::Null,
-                }
-            } else {
-                nextest_list(&inputs.project.workspace_root, &build, &args, None)?
-            };
-            if targets.accepts(&listing) {
-                eprintln!(
-                    "target pruning: discovering {} of {} binaries",
-                    listing.binaries.len(),
-                    targets.inventory.len()
-                );
-                let mut result = plan_with_listing(inputs, &listing, &build)?;
-                result.target_selectors = Some(targets.selectors);
-                return Ok(result);
+        )?
+    {
+        let args = crate::collect::narrow_target_args(inputs.build_args, &targets.selectors);
+        let listing = if targets.selected.is_empty() {
+            Listing {
+                tests: Vec::new(),
+                excluded: BTreeSet::new(),
+                binaries: Vec::new(),
+                build_meta: serde_json::Value::Null,
             }
+        } else {
+            nextest_list(&inputs.project.workspace_root, &build, &args, None)?
+        };
+        if targets.accepts(&listing) {
             eprintln!(
-                "target pruning unavailable: Nextest inventory differs from the recorded scope"
+                "target pruning: discovering {} of {} binaries",
+                listing.binaries.len(),
+                targets.inventory.len()
             );
+            let mut result = plan_with_listing(inputs, &listing, &build)?;
+            result.target_selectors = Some(targets.selectors);
+            return Ok(result);
         }
+        eprintln!("target pruning unavailable: Nextest inventory differs from the recorded scope");
     }
 
     let listing = nextest_list(

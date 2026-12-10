@@ -115,7 +115,7 @@ pub(crate) fn run(args: &[String], mode: crate::profile::ProfileMode) -> ! {
         std::env::var("NEXTEST_BINARY_ID"),
         std::env::var("NEXTEST_TEST_NAME"),
     ) else {
-        std::process::exit(run_test(binary, rest));
+        std::process::exit(run_test(binary, rest, None));
     };
 
     let env = CoverageEnv::from_env();
@@ -130,9 +130,7 @@ pub(crate) fn run(args: &[String], mode: crate::profile::ProfileMode) -> ! {
         );
         std::process::exit(2);
     }
-    std::env::set_var("LLVM_PROFILE_FILE", dir.join(mode.profile_name()));
-
-    let code = run_test(binary, rest);
+    let code = run_test(binary, rest, Some(&dir.join(mode.profile_name())));
 
     // The test has exited, so its profile is flushed. Extract now, record the
     // result, and free the bundle — the delete is what keeps peak disk
@@ -148,11 +146,12 @@ pub(crate) fn run(args: &[String], mode: crate::profile::ProfileMode) -> ! {
     // compactor is killed by a timeout, its valid per-test map survives.
     write_result(&env.results_dir, &result);
     let aggregate_dir = crate::aggregate::directory(&env.results_dir);
-    if aggregate_dir.is_dir() && matches!(result.outcome, TestOutcome::Collected { .. }) {
-        if let Err(error) = aggregate_profile(&dir, &aggregate_dir, &env.llvm_profdata) {
-            result.aggregate_error = Some(format!("{error:#}"));
-            write_result(&env.results_dir, &result);
-        }
+    if aggregate_dir.is_dir()
+        && matches!(result.outcome, TestOutcome::Collected { .. })
+        && let Err(error) = aggregate_profile(&dir, &aggregate_dir, &env.llvm_profdata)
+    {
+        result.aggregate_error = Some(format!("{error:#}"));
+        write_result(&env.results_dir, &result);
     }
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -184,8 +183,13 @@ fn aggregate_profile(dir: &Path, aggregate_dir: &Path, tool: &Path) -> anyhow::R
 /// test with slow extraction can trip nextest's SLOW warning, or be
 /// SIGKILL'd if the project configures `terminate-after`. That's the cost of
 /// extracting in-process rather than from an outside watcher.
-fn run_test(binary: &str, rest: &[String]) -> i32 {
-    match Command::new(binary).args(rest).status() {
+fn run_test(binary: &str, rest: &[String], profile: Option<&Path>) -> i32 {
+    let mut command = Command::new(binary);
+    command.args(rest);
+    if let Some(profile) = profile {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
+    match command.status() {
         Ok(status) => status.code().unwrap_or(1),
         Err(e) => {
             eprintln!("cargo-affected runner-shim: spawn {binary} failed: {e}");
@@ -241,7 +245,7 @@ fn extract(dir: &Path, binary_id: &str, binary: &Path, env: &CoverageEnv) -> Tes
         Err(e) => {
             return TestOutcome::Skipped {
                 reason: format!("listing profraw files: {e}"),
-            }
+            };
         }
     };
     if profraw_files.is_empty() {

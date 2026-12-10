@@ -160,22 +160,28 @@ fn collect_predicts_before_overwriting_baseline_and_runs_every_test() {
     let predicted = report();
     assert_eq!(predicted["cache"]["status"], "hit-with-divergence");
     let selected = predicted["selection"]["selected_tests"].as_array().unwrap();
-    assert!(selected
-        .iter()
-        .any(|t| t["test_name"].as_str().unwrap().contains("add")));
-    assert!(!selected
-        .iter()
-        .any(|t| t["test_name"].as_str().unwrap().contains("multiply")));
+    assert!(
+        selected
+            .iter()
+            .any(|t| t["test_name"].as_str().unwrap().contains("add"))
+    );
+    assert!(
+        !selected
+            .iter()
+            .any(|t| t["test_name"].as_str().unwrap().contains("multiply"))
+    );
     // The prediction was advisory: multiply still ran, and the baseline
     // was refreshed using the same instrumented execution.
     let events = String::from_utf8(second.stdout).unwrap();
-    assert!(events
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .any(|e| e["event"] == "ok"
-            && e["name"]
-                .as_str()
-                .is_some_and(|name| name.contains("multiply"))));
+    assert!(
+        events
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .any(|e| e["event"] == "ok"
+                && e["name"]
+                    .as_str()
+                    .is_some_and(|name| name.contains("multiply")))
+    );
     assert_no_staging_dirs(dir, "shadow collect");
 }
 

@@ -83,17 +83,16 @@ pub(crate) fn cargo_affected_with_env(dir: &Path, args: &[&str], env: &[(&str, &
         .unwrap_or(args.len());
     let mut args = args.to_vec();
     let own = &args[..passthrough];
-    if let Some(root) = coverage_root.as_deref() {
-        if own.iter().any(|arg| matches!(*arg, "collect" | "archive"))
-            && !own
-                .iter()
-                .any(|arg| matches!(*arg, "--coverage-workspace-root" | "--archive"))
-        {
-            args.splice(
-                passthrough..passthrough,
-                ["--coverage-workspace-root", root],
-            );
-        }
+    if let Some(root) = coverage_root.as_deref()
+        && own.iter().any(|arg| matches!(*arg, "collect" | "archive"))
+        && !own
+            .iter()
+            .any(|arg| matches!(*arg, "--coverage-workspace-root" | "--archive"))
+    {
+        args.splice(
+            passthrough..passthrough,
+            ["--coverage-workspace-root", root],
+        );
     }
     cargo_affected_raw(dir, &args, env)
 }

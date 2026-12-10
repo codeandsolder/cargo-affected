@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ProfileMode {
@@ -300,17 +300,17 @@ fn reject_included_build_settings(project_root: &Path, guard: &IncludeGuard<'_>)
             let doc: toml_edit::DocumentMut = text
                 .parse()
                 .with_context(|| format!("failed to parse {}", path.display()))?;
-            if path != config_path {
-                if let Some(key) = build_setting_key(&doc, guard) {
-                    bail!(
-                        "{} sets `{key}` and reaches cargo through `include` in {}; \
-                         collect can't resolve rustflags from included config files, so it \
-                         would build with different flags than cargo. Move the setting into {}",
-                        path.display(),
-                        config_path.display(),
-                        config_path.display(),
-                    );
-                }
+            if path != config_path
+                && let Some(key) = build_setting_key(&doc, guard)
+            {
+                bail!(
+                    "{} sets `{key}` and reaches cargo through `include` in {}; \
+                     collect can't resolve rustflags from included config files, so it \
+                     would build with different flags than cargo. Move the setting into {}",
+                    path.display(),
+                    config_path.display(),
+                    config_path.display(),
+                );
             }
             let dir = path.parent().unwrap_or(Path::new("."));
             stack.extend(config_includes(&doc).into_iter().map(|p| dir.join(p)));
@@ -380,10 +380,10 @@ pub(crate) fn cli_targets(nextest_args: &[String]) -> Vec<String> {
     while let Some(arg) = iter.next() {
         if let Some(value) = arg.strip_prefix("--target=") {
             out.push(value.to_string());
-        } else if arg == "--target" {
-            if let Some(value) = iter.next() {
-                out.push(value.clone());
-            }
+        } else if arg == "--target"
+            && let Some(value) = iter.next()
+        {
+            out.push(value.clone());
         }
     }
     out
@@ -453,7 +453,10 @@ impl ProfileMode {
         let manifest = probe.path().join("Cargo.toml");
         let build_dir = probe.path().join("target");
         std::fs::create_dir(probe.path().join("src"))?;
-        std::fs::write(&manifest, "[package]\nname = \"affected-continuous-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[workspace]\n")?;
+        std::fs::write(
+            &manifest,
+            "[package]\nname = \"affected-continuous-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[workspace]\n",
+        )?;
         std::fs::write(
             probe.path().join("src/main.rs"),
             r#"
