@@ -1,6 +1,6 @@
 {
   "source": "max-sixty/cargo-affected:main",
-  "lastAttempt": 1798811283164,
+  "lastAttempt": 1798892693714,
   "observations": [
     {
       "sha": "aeffdc2700f42cdec5c08d211f5bafe6dbbe82fc",
@@ -16,7 +16,7 @@
     }
   ],
   "attemptRun": {
-    "id": 53147260229,
+    "id": 53297007140,
     "attempt": 1
   }
 }
